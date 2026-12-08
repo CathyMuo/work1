@@ -1,0 +1,4 @@
+# 单元测试与 V0 只需 Python 标准库（Python >= 3.8）。
+# 以下只供 GPU 部分（scripts/smoke.py、scripts/run_steprag.py）使用；只推理，不训练。
+torch>=2.6
+transformers>=4.51,<4.52

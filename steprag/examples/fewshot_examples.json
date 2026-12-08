@@ -1,0 +1,26 @@
+{
+  "source": {
+    "repo": "DRAGIN",
+    "license": "Apache-2.0",
+    "file": "src/data.py",
+    "lines": "2Wiki: examplars 239-280 (取前8条, 条目行240-279); HotpotQA: examplars 336-392 (取前6条, 条目行337-366)"
+  },
+  "2wikimultihopqa": [
+    {"question": "When did the director of film Hypocrite (Film) die?", "cot": "The film Hypocrite was directed by Miguel Morayta. Miguel Morayta died on 19 June 2013.", "answer": "19 June 2013"},
+    {"question": "Are both Kurram Garhi and Trojkrsti located in the same country?", "cot": "Kurram Garhi is located in the country of Pakistan. Trojkrsti is located in the country of Republic of Macedonia. Thus, they are not in the same country.", "answer": "no"},
+    {"question": "Do director of film Coolie No. 1 (1995 Film) and director of film The Sensational Trial have the same nationality?", "cot": "Coolie No. 1 (1995 film) was directed by David Dhawan. The Sensational Trial was directed by Karl Freund. David Dhawan's nationality is India. Karl Freund's nationality is Germany. Thus, they do not have the same nationality.", "answer": "no"},
+    {"question": "Who is Boraqchin (Wife Of Ögedei)'s father-in-law?", "cot": "Boraqchin is married to Ögedei Khan. Ögedei Khan's father is Genghis Khan. Thus, Boraqchin's father-in-law is Genghis Khan.", "answer": "Genghis Khan"},
+    {"question": "Who was born first out of Martin Hodge and Ivania Martinich?", "cot": "Martin Hodge was born on 4 February 1959. Ivania Martinich was born on 25 July 1995. Thus, Martin Hodge was born first.", "answer": "Martin Hodge"},
+    {"question": "When did the director of film Laughter In Hell die?", "cot": "The film Laughter In Hell was directed by Edward L. Cahn. Edward L. Cahn died on August 25, 1963.", "answer": "August 25, 1963"},
+    {"question": "Which film has the director died later, The Gal Who Took the West or Twenty Plus Two?", "cot": "The film Twenty Plus Two was directed by Joseph M. Newman. The Gal Who Took the West was directed by Frederick de Cordova. Joseph M. Newman died on January 23, 2006. Fred de Cordova died on September 15, 2001. Thus, the person to die later from the two is Twenty Plus Two.", "answer": "Twenty Plus Two"},
+    {"question": "Who is the grandchild of Krishna Shah (Nepalese Royal)?", "cot": "Krishna Shah has a child named Rudra Shah. Rudra Shah has a child named Prithvipati Shah. Thus, Krishna Shah has a grandchild named Prithvipati Shah.", "answer": "Prithvipati Shah"}
+  ],
+  "hotpotqa": [
+    {"question": "Jeremy Theobald and Christopher Nolan share what profession?", "cot": "Jeremy Theobald is an actor and producer. Christopher Nolan is a director, producer, and screenwriter. Therefore, they both share the profession of being a producer.", "answer": "producer"},
+    {"question": "What film directed by Brian Patrick Butler was inspired by a film directed by F.W. Murnau?", "cot": "Brian Patrick Butler directed the film The Phantom Hour. The Phantom Hour was inspired by the films such as Nosferatu and The Cabinet of Dr. Caligari. Of these Nosferatu was directed by F.W. Murnau.", "answer": "The Phantom Hour."},
+    {"question": "How many episodes were in the South Korean television series in which Ryu Hye-young played Bo-ra?", "cot": "The South Korean television series in which Ryu Hye-young played Bo-ra is Reply 1988. The number of episodes Reply 1988 has is 20.", "answer": "20"},
+    {"question": "Were Lonny and Allure both founded in the 1990s?", "cot": "Lonny (magazine) was founded in 2009. Allure (magazine) was founded in 1991. Thus, of the two, only Allure was founded in 1990s.", "answer": "no"},
+    {"question": "Vertical Limit stars which actor who also played astronaut Alan Shepard in \"The Right Stuff\"?", "cot": "The actor who played astronaut Alan Shepard in \"The Right Stuff\" is Scott Glenn. The movie Vertical Limit also starred Scott Glenn.", "answer": "Scott Glenn"},
+    {"question": "What was the 2014 population of the city where Lake Wales Medical Center is located?", "cot": "Lake Wales Medical Center is located in the city of Polk County, Florida. The population of Polk County in 2014 was 15,140.", "answer": "15,140"}
+  ]
+}
