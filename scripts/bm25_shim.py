@@ -14,6 +14,7 @@ import os
 
 from fastapi import FastAPI, Request
 import uvicorn
+from pyserini.pyclass import autoclass
 from pyserini.search.lucene import LuceneSearcher
 
 K1, B = 1.2, 0.75
@@ -22,14 +23,22 @@ K1, B = 1.2, 0.75
 def build_app(index_dir: str) -> FastAPI:
     searcher = LuceneSearcher(index_dir)
     searcher.set_bm25(K1, B)
+    # 索引按冻结配方用 --stemmer none 建；pyserini 的 searcher.search(str) 内部用英文
+    # Porter 分析器解析查询（"Paris" -> "pari"），与不词干的索引对不上，任何查询都 0 命中。
+    # 这里用 StandardAnalyzer 解析查询，使查询分析与索引分析一致（仍然不词干）。
+    StandardAnalyzer = autoclass('org.apache.lucene.analysis.standard.StandardAnalyzer')
+    QueryParser = autoclass('org.apache.lucene.queryparser.classic.QueryParser')
+    parser = QueryParser('contents', StandardAnalyzer())
     app = FastAPI()
 
     @app.post("/{index_name}/_search")
     async def search(index_name: str, request: Request):
         body = await request.json()
         size = int(request.query_params.get("size", 10))
-        q = body["query"]["multi_match"]["query"]
-        hits = searcher.search(q, k=size)
+        q = str(body["query"]["multi_match"]["query"])
+        if not q.strip():
+            return {"hits": {"total": {"value": 0}, "hits": []}}
+        hits = searcher.object.search(parser.parse(QueryParser.escape(q)), size)
         out = []
         for h in hits:
             doc = searcher.doc(h.docid)

@@ -11,8 +11,9 @@
 | 冒烟骨干 | Qwen3-8B、Mistral-7B-Instruct-v0.3 | 冒烟不决定 K |
 | 检索 | BM25，k1 = 1.2，b = 0.75，分析器不词干，单字段（title 不拆分） | ES 默认参数，与历史索引一致 |
 | 深度 K | 20 | V0 覆盖模拟结果（已完成，不在执行环境重跑） |
-| 示例 | 2Wiki 8 条、HotpotQA 6 条（DRAGIN，Apache-2.0）；MuSiQue 8 条（CC BY 4.0） | `steprag/examples/` |
-| 题集 | 2Wiki、HotpotQA：eval1000；MuSiQue：dev 前 1000 题为 eval1000，eval50 与 eval150 为均匀抽样 | `data/musique_qid_splits.json` |
+| 示例 | 2Wiki 8 条、HotpotQA 6 条（DRAGIN，Apache-2.0）；MuSiQue 8 条（CC BY 4.0）；示例文本按现有文件使用，不随 FlashRAG 版本替换 | `steprag/examples/` |
+| 题集来源 | 统一采用 FlashRAG 数据集（RUC-NLPIR/FlashRAG_datasets）的 dev 文件，id 以该版本为准 | 执行环境已有该版本 |
+| 题集划分 | 2Wiki、HotpotQA：eval1000 = dev 文件顺序前 1000 题；MuSiQue：eval1000 = 前 1000 题，eval50 与 eval150 = 均匀抽样（规则见第 2 节） | GMST 的 run_kgd_sweep.py 同一规则 |
 | 提示格式 | 与 DRAGIN 原实现一致（“Question:”与问题之间不加额外空格） | 不改冻结规格 |
 
 ## 1. 环境
@@ -20,7 +21,7 @@
 - Python 3.10，PyTorch 2.6.0，transformers 4.51.3（与 `requirements.txt` 一致）。建议独立环境。
 - 单卡：只让进程看见一张 GPU，例如 `CUDA_VISIBLE_DEVICES=0`。
 - 环境变量（都必须设置，缺失则报错退出）：
-  - `STEPRAG_MODEL_DIR`：模型根目录，下面按模型名分子目录；
+  - `STEPRAG_MODEL_DIR`：**具体模型的目录**（直接包含 config.json 与权重），每次运行指向对应模型，例如 `…/Qwen3-8B`；
   - `STEPRAG_DATA_DIR`：数据根目录（见第 2 节）；
   - `STEPRAG_INDEX_URL`：检索接口，例如 `http://localhost:9200/wiki`。
 
@@ -34,17 +35,35 @@ $STEPRAG_DATA_DIR/
   hotpotqa/questions.jsonl
   musique/questions.jsonl           # dev 全集，2417 题
   qids/eval1000.json                # 各数据集的题号清单（见下）
-  refs/                             # 核对用的参考记录（不入库）
 ```
 
-- 题集可以直接用公开来源的 dev 文件转换（字段名见上）。MuSiQue 的 `id` 字段与 `musique_ans_v1.0_dev.jsonl` 相同。
-- 题号清单：2Wiki、HotpotQA 的 eval1000 按数据源顺序取前 1000 题。MuSiQue 的题号见 `data/musique_qid_splits.json`（eval1000、eval50、eval150 三组）。
+- 题集直接使用 FlashRAG 版本的 dev 文件（字段 id、question、golden_answers 已对齐）。**题号以 FlashRAG 的 id 为准**，不要用其他版本的 id。
+- 题号清单（在 FlashRAG dev 文件上生成）：
+  - 2Wiki、HotpotQA、MuSiQue 的 eval1000 = dev 文件顺序前 1000 题；
+  - MuSiQue 的 eval50、eval150 用以下规则（与 GMST 的 run_kgd_sweep.py 相同）：
+
+```python
+def spread_sample(qids, n):
+    if n >= len(qids): return list(qids)
+    if n == 1: return [qids[0]]
+    sel, last, tot = [], -1, len(qids)
+    for i in range(n):
+        if i == n - 1:
+            idx = tot - 1
+        else:
+            raw = round(i * (tot - 1) / (n - 1))
+            idx = min(max(raw, last + 1), tot - (n - i))
+        sel.append(qids[idx]); last = idx
+    return sel
+```
+  - 生成时对 FlashRAG 的 musique dev 的 id 列表（文件顺序）调用 `spread_sample(ids, 50)` 与 `spread_sample(ids, 150)`，结果写成 `qids/musique_eval50.json`、`qids/musique_eval150.json`。
+  - `data/musique_qid_splits.json` 中的 id 是原始 MuSiQue 版本的，**不适用于 FlashRAG，不要使用**。
 - 运行前用 `scripts/check_env.py` 检查题号文件是否完整。
 
 ## 3. 模型
 
 - `$STEPRAG_MODEL_DIR/Qwen3-8B`、`$STEPRAG_MODEL_DIR/Llama-3.1-8B-Instruct`、`$STEPRAG_MODEL_DIR/Mistral-7B-Instruct-v0.3`。
-- 每次运行前设置 `STEPRAG_MODEL_DIR` 指向对应目录。
+- 每次运行前把 `STEPRAG_MODEL_DIR` 设为对应模型目录。
 - 加载验证：先单独加载一次，做一次闭卷生成，确认能正常结束（输出包含 “So the answer is”）。
 
 ## 4. 检索索引（BM25）
@@ -71,9 +90,10 @@ STEPRAG_BM25_INDEX="$STEPRAG_BM25_INDEX" python scripts/bm25_shim.py --port 9200
 
 接口只实现 `POST /<index>/_search`，返回 `hits.hits[]._id`、`_source.txt`、`_source.title`。`title` 为空（单字段）。
 
-**(d) 核对（必做，通过才能继续）**：从 `$STEPRAG_DATA_DIR/refs/` 读取 50 道题的参考段落 ID（由 A 提供，不入库），对同一 50 道题查询 top-3：
-- 重合率 = 参考 ID 与本接口返回 ID 的交集 / 参考 ID 数；要求 ≥ 0.90；
-- 低于 0.90：停止，报告重合率与差异样例，不得调整 k1、b 或分析器。
+**(d) 核对（必做，通过才能继续）**：
+- 接口一致性：对 50 道 dev 题，接口返回的 top-3 段落 ID 与直接调用 pyserini（同一分析器）的结果逐条相同；不相同即停止。
+- 记录：对同 50 题，报告 top-5 中含金标答案的题比例，作为描述性信息（不作为通过标准）。
+- 说明：本项核对不与历史 ES 结果比较（所有对照臂都在执行环境内重跑）。
 
 ## 5. 步骤
 
@@ -125,5 +145,5 @@ python scripts/run_steprag.py --dataset <数据集> --k 20 --out runs/<数据集
 
 ## 7. 已知限制
 
-- BM25 的 title 为单字段，与历史 ES 的 multi_match（txt + title）可能有少量差异，因此第 4 节 (d) 的重合率检查是必需的。
-- `bm25_shim.py` 尚未在真实语料上运行，第一次使用时应先在小语料上验证接口。
+- BM25 的 title 为单字段，与历史 ES 的 multi_match（txt + title）可能不同。所有对照臂在执行环境内重跑，不与历史 ES 结果直接比较。
+- `bm25_shim.py` 的查询解析已按厂内反馈修复（StandardAnalyzer），但尚未在完整语料上由执行环境复核；第 4 节 (d) 为首次使用的必做检查。
