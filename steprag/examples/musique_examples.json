@@ -1,0 +1,60 @@
+{
+ "source": {
+  "dataset": "MuSiQue",
+  "citation": "Trivedi et al., MuSiQue: Multihop Questions via Single-hop Question Composition, TACL 2022",
+  "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+  "file": "musique_ans_v1.0_train.jsonl",
+  "selection": "spread_sample over the 19,938 train ids in file order, n=8 (same rule as eval50/eval150 in GMST run_kgd_sweep.py)",
+  "cot_author": "StepRead authors, written from the dataset's own decomposition answers"
+ },
+ "examples": [
+  {
+   "question": "When was the institute that owned The Collegian founded?",
+   "answer": "1960",
+   "cot": "The Collegian is owned by Houston Baptist University. Houston Baptist University was founded in 1960. So the answer is 1960.",
+   "source_id": "2hop__482757_12019"
+  },
+  {
+   "question": "Who is the spouse of the director of The Yellow Ticket?",
+   "answer": "Miriam Cooper",
+   "cot": "The director of The Yellow Ticket is Raoul Walsh. The spouse of Raoul Walsh is Miriam Cooper. So the answer is Miriam Cooper.",
+   "source_id": "2hop__116991_376978"
+  },
+  {
+   "question": "When did trolley buses stop running in the birthplace of Anthony Stuart?",
+   "answer": "2 October 1966",
+   "cot": "Anthony Stuart was born in Newcastle. Trolley buses stopped running in Newcastle on 2 October 1966. So the answer is 2 October 1966.",
+   "source_id": "2hop__784279_47779"
+  },
+  {
+   "question": "Who is in charge of the location where Jose Ardevol died?",
+   "answer": "Marta Hernández Romero",
+   "cot": "José Ardévol died in Havana. The person in charge of Havana is Marta Hernández Romero. So the answer is Marta Hernández Romero.",
+   "source_id": "2hop__516071_126070"
+  },
+  {
+   "question": "What is the passport issuing authority in the country where Manampitiya Bridge is located?",
+   "answer": "Department of Immigration and Emigration",
+   "cot": "Manampitiya Bridge is located in Sri Lanka. The passport issuing authority in Sri Lanka is the Department of Immigration and Emigration. So the answer is Department of Immigration and Emigration.",
+   "source_id": "2hop__446901_48335"
+  },
+  {
+   "question": "What term is used to refer to an institution like a German Fachhochschule in the country where Schouwburgplein is located and the country that speaks Dutch?",
+   "answer": "hogeschool",
+   "cot": "Schouwburgplein is located in Belgium. People who speak Dutch are from the Netherlands. The term used in the Netherlands and Belgium to refer to an institution like a German Fachhochschule is hogeschool. So the answer is hogeschool.",
+   "source_id": "3hop2__89818_705523_4107"
+  },
+  {
+   "question": "In Javad Hardani's country's capital province what is the county containing Khosrowabad?",
+   "answer": "Pardis County",
+   "cot": "Javad Hardani is from Iran. The capital of Iran is Tehran. Khosrowabad is located in Pardis County. So the answer is Pardis County.",
+   "source_id": "3hop1__102694_35178_826724"
+  },
+  {
+   "question": "There are 32 of what kind of international heritage sites in the country where the Cycle of Violence novel's author was born?",
+   "answer": "UNESCO World Heritage Site",
+   "cot": "The author of Cycle of Violence is Colin Bateman. Colin Bateman was born in Hemel Hempstead, United Kingdom. The United Kingdom has 32 UNESCO World Heritage Sites. So the answer is UNESCO World Heritage Site.",
+   "source_id": "4hop1__853032_206801_524406_670567"
+  }
+ ]
+}
