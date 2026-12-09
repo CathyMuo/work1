@@ -58,7 +58,7 @@ def spread_sample(qids, n):
 ```
   - 生成时对 FlashRAG 的 musique dev 的 id 列表（文件顺序）调用 `spread_sample(ids, 50)` 与 `spread_sample(ids, 150)`，结果写成 `qids/musique_eval50.json`、`qids/musique_eval150.json`。
   - `data/musique_qid_splits.json` 中的 id 是原始 MuSiQue 版本的，**不适用于 FlashRAG，不要使用**。
-- 运行前用 `scripts/check_env.py` 检查题号文件是否完整。
+- 运行前用 `scripts/check_env.py` 核对环境与模型目录（该脚本不检查题号文件；题号清单须人工核对数量与格式）。
 
 ## 3. 模型
 
@@ -109,7 +109,7 @@ python scripts/check_env.py
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 ```
-预期：全部通过（当前 81 项）。
+预期：全部通过（当前 109 项）。
 
 ### 第 3 步：V0（已完成，不重跑）
 
@@ -131,7 +131,11 @@ python scripts/smoke.py --dataset musique --deep-k 20 --n 20 --out runs/smoke.<�
 ### 第 5 步：主实验（只在冒烟通过之后）
 
 ```bash
-python scripts/run_steprag.py --dataset <数据集> --k 20 --out runs/<数据集>.<骨干>.k20.jsonl --stop-file runs/STOP
+python scripts/run_steprag.py --dataset <数据集> --k 20 --limit 1000 --out runs/<数据集>.<骨干>.k20.jsonl --stop-file runs/STOP
+
+# 按题号清单运行（例如 MuSiQue 的 eval150；eval50 同理）：--ids 接 JSON 文件（字符串数组，或 {"qids": [...]} 对象），
+# 按清单顺序运行，题号按题集的 id 字段匹配；题号缺失、清单为空、有重复，或与 --limit 同时给出，都会报错退出
+python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/qids/musique_eval150.json" --out runs/musique.<骨干>.k20.eval150.jsonl --stop-file runs/STOP
 ```
 
 - 每个骨干、每个数据集各运行一次（eval1000）。

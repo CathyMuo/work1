@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """第 4 步：冒烟（单卡；每个骨干单独运行一次；两个骨干合计约 0.3 GPU 小时）。只推理，不训练。
 
-对前 n 道非布尔题（默认 20），每题依次：
+对前 n 道非布尔题（默认 20；或用 --ids 指定题号清单，按清单顺序取其中的非布尔题，清单中的布尔题按本规则
+排除并在标准错误与汇总里列出；--ids 与 --n 不能同时给出），每题依次：
   1. 检索 P0，按对照臂的 Single 提示贪心生成草稿，计时；
   2. StepRead@浅池（K = 5）与 StepRead@深池（K = V0 定下的值），各自计时（只计生成，不含检索）；
   3. 结构检查（每道题）：各分支已落笔长度同步；每句的结束原因与文字相符（句号 / 换行 / 答案标记 / EOS /
@@ -25,7 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from steprag.config import (ANSWER_MARKER, ENV_INDEX_URL, ENV_MODEL_DIR, K_CHOICES, P0_TOP_K, SHALLOW_K,  # noqa: E402
                             SMOKE_MAX_COST_RATIO, TRIAL_TOKENS, require_env)
-from steprag.io_utils import append_jsonl, default_demo_path, default_questions_path, load_questions, mean  # noqa: E402
+from steprag.io_utils import (QidListError, append_jsonl, default_demo_path, default_questions_path,  # noqa: E402
+                              load_questions, mean, read_qid_list)
 from steprag.lm import HFBranchSession, full_context_logprobs, load_hf  # noqa: E402
 from steprag.prompts import context_pieces, load_demo  # noqa: E402
 from steprag.retrieval import HttpBM25Retriever  # noqa: E402
@@ -37,6 +39,7 @@ from steprag.text import (END_BUDGET, END_EOS, END_MARKER, END_NEWLINE, END_PERI
 TOL_MEDIAN_ABS = 0.05        # 逐 token 对数概率差的中位数上限
 TOL_MAX_ABS = 1.0            # 逐 token 对数概率差的最大值上限
 MIN_GREEDY_AGREE = 0.95      # 试写 token 与完整重算下贪心 token 一致的比例下限
+DEFAULT_N = 20               # 不给 --n 也不给 --ids 时的题数
 
 
 def structural_errors(res, eos_ids) -> list:
@@ -106,7 +109,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="StepRead 冒烟（单卡）")
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--deep-k", type=int, required=True, choices=K_CHOICES, help="V0 定下的 K")
-    ap.add_argument("--n", type=int, default=20, help="题数（只取非布尔题）")
+    ap.add_argument("--n", type=int, default=None,
+                    help=f"题数（只取非布尔题；默认 {DEFAULT_N}）；不能与 --ids 同时给出")
+    ap.add_argument("--ids", default=None,
+                    help="题号清单（JSON：字符串数组，或 {\"qids\": [...]} 对象）：按清单顺序取其中的非布尔题；"
+                         "题号按 --id-field（默认 id，即 FlashRAG 的 id）精确匹配；不能与 --n 同时给出")
     ap.add_argument("--out", required=True, help="逐题记录（JSON Lines，追加写入）")
     ap.add_argument("--questions", default="", help="题集文件；默认 $STEPRAG_DATA_DIR/<数据集>/questions.jsonl")
     ap.add_argument("--demo", default="", help="示例文件；默认 $STEPRAG_DATA_DIR/demos/<数据集>.json")
@@ -119,14 +126,42 @@ def main() -> int:
     ap.add_argument("--verify-rows", type=int, default=3)
     ap.add_argument("--score-chunk", type=int, default=8)
     args = ap.parse_args()
+    if args.ids is not None and args.n is not None:
+        ap.error("--ids 与 --n 不能同时给出（两者含义冲突，不自动组合）：按题号清单运行时请去掉 --n")
+    qids = None
+    if args.ids is not None:
+        try:
+            qids = read_qid_list(args.ids)
+        except QidListError as e:
+            print(f"--ids 有误：{e}", file=sys.stderr)
+            return 2
+    elif args.n is None:
+        args.n = DEFAULT_N
 
     import torch
     model_dir = require_env(ENV_MODEL_DIR)
     retriever = HttpBM25Retriever(require_env(ENV_INDEX_URL), args.text_field, args.title_field)
     demo = load_demo(args.demo or default_demo_path(args.dataset))
-    qs = [q for q in load_questions(args.questions or default_questions_path(args.dataset), args.id_field,
-                                    args.question_field, args.answers_field)
-          if not routes_to_closed_book(q["question"])][: args.n]
+    try:
+        loaded = load_questions(args.questions or default_questions_path(args.dataset), args.id_field,
+                                args.question_field, args.answers_field, qids=qids)
+    except QidListError as e:
+        print(f"--ids 有误：{e}", file=sys.stderr)
+        return 2
+    qs = [q for q in loaded if not routes_to_closed_book(q["question"])]
+    ids_info = {}
+    if qids is None:
+        qs = qs[: args.n]
+    else:
+        skipped = [q["qid"] for q in loaded if routes_to_closed_book(q["question"])]
+        ids_info = {"ids_file": os.path.basename(args.ids), "n_ids": len(qids), "ids_skipped_boolean": skipped}
+        if skipped:
+            print(f"[smoke] 清单中有 {len(skipped)} 道布尔题（走闭卷，不经过 StepRead），按冒烟规则不测："
+                  f"{json.dumps(skipped[:5], ensure_ascii=False)}{' 等' if len(skipped) > 5 else ''}",
+                  file=sys.stderr, flush=True)
+        if not qs:
+            print("--ids 有误：清单中没有非布尔题，冒烟无题可测", file=sys.stderr)
+            return 2
     t_load = time.perf_counter()
     model, tok = load_hf(model_dir)
     load_s = time.perf_counter() - t_load
@@ -210,6 +245,7 @@ def main() -> int:
         "result": "通过" if passed else "不通过",
         "failed_parts": [x for x, ok in (("结构检查", not all_errs), ("抽查", spot_ok), ("成本", cost_ok)) if not ok],
     }
+    summary.update(ids_info)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if passed else 1
 

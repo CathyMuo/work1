@@ -4,8 +4,11 @@
 
 对题集逐题运行 S1–S7（布尔题走闭卷答案），逐题追加写入结果；支持断点续跑（--resume）与
 停止文件（--stop-file：文件出现后，做完当前这道题即停下，让出显卡）。
+题的范围：默认整个题集；--limit n 只跑文件顺序的前 n 题；--ids 只跑题号清单中的题，按清单顺序
+（题号缺失、清单为空或有重复都报错退出；与 --limit 不能同时给出）。
 每题记录 StepRead 的答案、每一句的出处段落、成本，以及 StepRead 与草稿（即 Single 的输出）
-在三种抽取口径下的 EM、F1、包含式。最后在标准输出打印纯 ASCII 的汇总 JSON。
+在三种抽取口径下的 EM、F1、包含式。最后在标准输出打印纯 ASCII 的汇总 JSON
+（给了 --ids 时只汇总清单中的题）。
 
 本仓库目前只实现 StepRead 与 Single；其余对照臂另行补充。
 """
@@ -20,8 +23,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from steprag.config import ENV_INDEX_URL, ENV_MODEL_DIR, K_CHOICES, P0_TOP_K, SHALLOW_K, require_env  # noqa: E402
-from steprag.io_utils import (append_jsonl, default_demo_path, default_questions_path, done_ids,  # noqa: E402
-                              load_questions, mean, read_jsonl)
+from steprag.io_utils import (QidListError, append_jsonl, default_demo_path, default_questions_path,  # noqa: E402
+                              done_ids, load_questions, mean, read_jsonl, read_qid_list)
 from steprag.lm import HFBranchSession, load_hf  # noqa: E402
 from steprag.prompts import context_pieces, load_demo  # noqa: E402
 from steprag.retrieval import HttpBM25Retriever  # noqa: E402
@@ -59,7 +62,10 @@ def main() -> int:
     ap.add_argument("--answers-field", default="golden_answers")
     ap.add_argument("--text-field", default="txt")
     ap.add_argument("--title-field", default="title")
-    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--limit", type=int, default=None, help="只跑题集文件顺序的前 n 题；不能与 --ids 同时给出")
+    ap.add_argument("--ids", default=None,
+                    help="题号清单（JSON：字符串数组，或 {\"qids\": [...]} 对象）：只跑清单中的题，按清单顺序；"
+                         "题号按 --id-field（默认 id，即 FlashRAG 的 id）精确匹配；不能与 --limit 同时给出")
     ap.add_argument("--resume", action="store_true", help="跳过结果文件里已有的题")
     ap.add_argument("--stop-file", default="", help="该文件存在时，做完当前题即停")
     ap.add_argument("--score-chunk", type=int, default=8)
@@ -68,6 +74,15 @@ def main() -> int:
     args = ap.parse_args()
     if not args.drafts_only and args.k is None:
         ap.error("缺少 --k（只生成草稿时才可以不给）")
+    if args.ids is not None and args.limit is not None:
+        ap.error("--ids 与 --limit 不能同时给出（两者含义冲突，不自动组合）：按题号清单运行时请去掉 --limit")
+    qids = None
+    if args.ids is not None:
+        try:
+            qids = read_qid_list(args.ids)
+        except QidListError as e:
+            print(f"--ids 有误：{e}", file=sys.stderr)
+            return 2
 
     if os.path.exists(args.out) and not args.resume:
         print(f"结果文件已存在：{args.out}（续跑请加 --resume，否则换一个文件名）", file=sys.stderr)
@@ -76,8 +91,13 @@ def main() -> int:
     model_dir = require_env(ENV_MODEL_DIR)
     retriever = HttpBM25Retriever(require_env(ENV_INDEX_URL), args.text_field, args.title_field)
     demo = load_demo(args.demo or default_demo_path(args.dataset))
-    qs = load_questions(args.questions or default_questions_path(args.dataset), args.id_field,
-                        args.question_field, args.answers_field, args.limit)
+    try:
+        qs = load_questions(args.questions or default_questions_path(args.dataset), args.id_field,
+                            args.question_field, args.answers_field, args.limit, qids=qids)
+    except QidListError as e:
+        print(f"--ids 有误：{e}", file=sys.stderr)
+        return 2
+    ids_info = {} if qids is None else {"ids_file": os.path.basename(args.ids), "n_ids": len(qids)}
     skip = done_ids(args.out) if args.resume else set()
     model, tok = load_hf(model_dir)
     sess = HFBranchSession(model, score_chunk=args.score_chunk)
@@ -113,12 +133,17 @@ def main() -> int:
 
     if args.drafts_only:
         print(json.dumps({"dataset": args.dataset, "drafts_written_this_run": n_done,
-                          "elapsed_s_this_run": round(time.time() - t0, 1)}, ensure_ascii=True))
+                          "elapsed_s_this_run": round(time.time() - t0, 1), **ids_info}, ensure_ascii=True))
         return 0
     rows = [r for r in read_jsonl(args.out) if r.get("dataset") == args.dataset]
+    if qids is not None:            # 只汇总清单中的题；结果文件里清单以外的题（例如续跑了别的清单）单独计数
+        wanted = set(qids)
+        ids_info["n_rows_not_in_ids"] = sum(1 for r in rows if r.get("qid") not in wanted)
+        rows = [r for r in rows if r.get("qid") in wanted]
     summary = summarize(rows, args.dataset)
     summary.update({"k": args.k, "model": os.path.basename(os.path.normpath(model_dir)),
                     "elapsed_s_this_run": round(time.time() - t0, 1), "n_this_run": n_done})
+    summary.update(ids_info)
     print(json.dumps(summary, ensure_ascii=True, indent=1))
     return 0
 
