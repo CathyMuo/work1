@@ -112,7 +112,7 @@ python scripts/check_env.py
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 ```
-预期：全部通过（当前 109 项）。
+预期：全部通过（当前 179 项）。
 
 ### 第 3 步：V0（已完成，不重跑）
 
@@ -174,7 +174,7 @@ python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/
 ### 7.2 开工前检查
 
 1. `git pull` 到最新 `main`（至少包含提交 `e9e6a92` 与 `051600c`）。
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 109 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 179 项）。
 3. `requirements.txt` 中 `sentencepiece`、`protobuf` 已安装。
 4. 三个模型目录都能通过加载验证（第 3 节）。
 5. 检索接口 `localhost:9200` 正常返回结果（单条查询，约 75 毫秒）。
@@ -274,7 +274,7 @@ MuSiQue 示例（`steprag/examples/musique_examples.json`）的推理过程末�
 #### (a) 开工前检查（任一项不通过即停止并报告）
 
 1. `git pull` 到最新 `main`，至少包含提交 `6bdb56b`（修正 MuSiQue 示例）与新增第 10 节的提交。（本节旧版写的 `3e27eeb` 早于示例修正，不够新。）
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 139 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 179 项）。
 3. **重新生成 MuSiQue 的示例文件。** 运行时读的是 `$STEPRAG_DATA_DIR/demos/musique.json`，不是仓库里的 `steprag/examples/musique_examples.json`；第一轮用的那份是旧示例。先备份旧文件，再由仓库中修正后的示例重新生成，最后核对：
 
 ```bash
@@ -430,35 +430,17 @@ D-1（绑定仿冒准入）要从深池里挑出“确实在讲问题链上实�
 
 #### (b) 题集（新题，与 eval1000、eval150、eval50 互不重叠）
 
-- 2wikimultihopqa、hotpotqa：dev 文件顺序第 2,001 题起的全部题，用第 2 节的 `spread_sample` 均匀取 300 题（第 1,001–2,000 题本步不用）。
-- musique：dev 文件去掉 eval1000（前 1,000 题）、eval50、eval150 之后剩下的 1,302 题，用 `spread_sample` 均匀取 300 题。
-- 生成命令（把第 2 节 `spread_sample` 的定义放在同一段代码的开头）：
+- 2wikimultihopqa、hotpotqa：dev 文件顺序第 2,001 题起的全部题，用第 2 节的 `spread_sample` 均匀取 300 题（第 1,001–2,000 题本步不用，留给后续步骤）。
+- musique：dev 文件去掉 eval1000（前 1,000 题）、eval50、eval150 之后剩下的 1,302 题，用 `spread_sample` 均匀取 300 题。本步用掉 300 题后剩 1,002 题；若进行后续的第 1 步，MuSiQue 的新题只能从这 1,002 题里取，不得包含本步的 300 题（本步的结果用于决定是否继续，这些题不再算新题）。
+- 生成命令（规则同上，`spread_sample` 与第 2 节相同；写成 `$STEPRAG_DATA_DIR/qids/<数据集>_probe300.json`）：
 
-```python
-import json, os
-d = os.environ["STEPRAG_DATA_DIR"]
-
-def ids_of(ds):
-    return [json.loads(l)["id"] for l in open(os.path.join(d, ds, "questions.jsonl"), encoding="utf-8") if l.strip()]
-
-def qid_list(name):
-    obj = json.load(open(os.path.join(d, "qids", name), encoding="utf-8"))
-    return obj["qids"] if isinstance(obj, dict) else obj
-
-for ds in ("2wikimultihopqa", "hotpotqa", "musique"):
-    ids = ids_of(ds)
-    if ds == "musique":
-        used = set(ids[:1000]) | set(qid_list("musique_eval50.json")) | set(qid_list("musique_eval150.json"))
-        cand = [q for q in ids if q not in used]
-        assert len(cand) == 1302, len(cand)
-    else:
-        cand = ids[2000:]
-        assert len(cand) >= 300, len(cand)
-    with open(os.path.join(d, "qids", ds + "_probe300.json"), "w", encoding="utf-8") as f:
-        json.dump(spread_sample(cand, 300), f)
+```bash
+python scripts/bka_probe.py ids              # 三个数据集；加 --dry-run 只核对、不写
 ```
 
-  断言不通过（例如题集文件不是 dev 全集）即停止并报告。布尔题留在清单里，按冻结路由判定后不进入统计（只记数）。
+  - 2Wiki、HotpotQA 从第 2,001 题起不足 300 题，或 MuSiQue 剩下的不是正好 1,302 题（例如题集文件不是 dev 全集），脚本以退出码 2 报错：停止并报告。
+  - 清单文件已存在时只核对，与上述构造不同即报错，不覆盖。0a、0b、0c 运行前都再核对一次清单与构造完全相同。
+  - 布尔题留在清单里，按冻结路由判定后不进入统计（只记数）。
 
 #### (c) 骨干与数据量
 
@@ -485,6 +467,7 @@ for ds in ("2wikimultihopqa", "hotpotqa", "musique"):
 5. 仿冒段落 c̃：在段落全文（含第一行标题）中，把 e 的每一次出现（区分大小写；整词，即前后都不是字母或数字）换成 z。person 类且 e 至少两个词时，另把 e 的最后一个词（姓，至少 3 个字母）的整词出现换成 z 的最后一个词。记下第一行以外的替换次数 `n_replaced`。关系、日期、宾语一字不动。
 6. 金标：t 经 `normalize_answer` 后等于某个金标支撑标题（同样规范化）的段落为金标段落。金标支撑标题取 FlashRAG dev 文件的 `metadata`：2Wiki、HotpotQA 取 `supporting_facts` 里的标题，MuSiQue 取 `paragraphs` 里 `is_supporting` 为真的段落的标题。字段名以执行环境的文件为准；读不到时停止并报告，不要猜。
 7. 重叠：e 的规范化词（`normalize_answer` 后按空格切分，去掉 of、in、on、at、to、for、by、and、or、from、with、de、la、le、les、el、del、da、di、du、der、die、das、von、van、y）与问题、各金标支撑标题（去掉括号部分）、各金标答案的规范化词有交集时，记 `overlap = true`。非金标段落分两组：`overlap = false` 为无关段落（零假设的检验对象），`overlap = true` 为易混淆段落。
+8. 实现细则（以 `scripts/bka_probe.py` 为准）：0b 对两个骨干池子的并集逐个（题, 段）做一次，同一段在两个骨干下的记录相同。替身名的候选取本数据集、两个骨干全部池子里能解析出主语实体的段落的实体；候选的类别取它作为主语的那一段的类别（同一实体可以出现在几类里）。“不等于 e、不含数字、不在本题文字里”三条对每个候选逐个检查。替换在全文中一次扫描完成，不会把刚换进去的文字再换一遍。词数放宽后才选中的，记 `standin_relaxed = true`。
 
 **0c 探针与打分（GPU）。** 对每题、每个骨干、两个探针位置 h：
 - h1：空前缀（读取器写第一句之前）。h2：草稿正文的第一句（`draft_body_sentences(d)[0]`），按 `suffix_ids(" " + 第一句)` 编码，接在 “Answer:” 之后。草稿没有正文句时只做 h1，记 `h2_missing`。
@@ -493,18 +476,24 @@ for ds in ("2wikimultihopqa", "hotpotqa", "musique"):
 - 交叉打分：A(x, y) = log P(t(x) | x, h) − log P(t(x) | y, h)，后一项在 y 的分支上对 t(x) 强制解码（`BranchSession.score`）。W_i(h) = A(c_i, c̃_i) − A(c̃_i, c_i)：交换原段落与仿冒段落，W 正好变号。
 - 原始影响力：a_i(h) = log P(t(c_i) | c_i, h) − log P(t(c_i) | b0, h)（即 StepRead 的支持度）。
 - 主统计量：W_i = W_i(h1) + W_i(h2)（h2 缺失时只取 h1）。对照：a_i = a_i(h1) + a_i(h2)；BM25 名次 r_i（在池中的位置，P0 在前，从 1 起）。
+- 实现：闭卷、各原段落、各仿冒段落三类分支放在同一个会话里一起试写，直接调用 StepRead 的 S4 与支持度（`stepread._round`，预算取 L = 12，所以不进入 S6 落笔），a_i(h) 就是其中的支持度；A 的后一项逐行调用 `BranchSession.score(y 的行, [t(x)])`。h2 的前缀对所有分支一起落笔（`BranchSession.commit`）。另记仿冒段落自己的支持度 `a_knock`（描述用）。`--pair-chunk m` 时每个会话至多放 m 对（另加闭卷分支），只省显存，不改计算规则。
 
 **0d 统计（CPU）。** 对每个（数据集, 骨干）分别计算（布尔题、`unparsed`、`no_standin` 不计）：
 - AUROC(W)：金标段落对全部非金标段落，同一（数据集, 骨干）的全部（题, 段）放在一起算（Mann–Whitney，平局记 0.5）。
 - AUROC(a)、AUROC(−r)，以及 ΔAUROC = AUROC(W) − max(AUROC(a), AUROC(−r))。
-- P(W > 0)：分别在无关段落、易混淆段落、金标段落中计算；另报 P(W = 0)。
+- P(W > 0)：分别在无关段落、易混淆段落、金标段落中计算；另报 P(W = 0)（`p_zero` 按该格全部计入统计的段落算，`p_zero_by_group` 按三组各算一次）。W 或 a 不是有限数的段落不进入统计，计入 `n_nonfinite`。
 - 描述性：两个探针位置各自的 AUROC(W(h))；按题平均的 AUROC（只算同时有金标与非金标段落的题）；knockoff+ 阈值下的准入段数、准入段中非金标的比例、金标召回率。阈值 T = min{t > 0 : (1 + #{W ≤ −t}) / max(1, #{W ≥ t}) ≤ α}，α = 0.2，t 取各非零 |W| 的值，同一（数据集, 骨干）的全部 W 一起定。
 
-#### (e) 输出字段
+#### (e) 输出文件与字段
 
-- 逐题记录（0a）：`dataset`、`backbone`、`qid`、`routed`、`draft`、`draft_query`、`p0_ids`、`pool_ids`、`seconds`。
-- 逐段记录（0b、0c）：`dataset`、`backbone`、`qid`、`pid`、`rank`、`in_p0`、`status`（`ok` / `unparsed` / `no_standin`）、`title`、`entity`、`class`、`standin`、`n_replaced`、`gold`、`overlap`、`W_h1`、`W_h2`、`W`、`a_h1`、`a_h2`、`a`、`A_orig_h1`、`A_knock_h1`、`A_orig_h2`、`A_knock_h2`、`trial_orig_h1`、`trial_knock_h1`、`trial_orig_h2`、`trial_knock_h2`（试写记文字；h2 缺失时为 null）。
-- 汇总（0d，纯 ASCII 的 JSON）：每个（数据集, 骨干）一项，含 `n_questions`、`n_routed`、`n_h2_missing`、`n_passages`、`n_unparsed`、`n_no_standin`、`n_gold`、`n_unrelated`、`n_confusable`、`n_questions_with_gold`、`auroc_W`、`auroc_a`、`auroc_rank`、`delta_auroc`、`p_pos_unrelated`、`p_pos_confusable`、`p_pos_gold`、`p_zero`、`auroc_W_h1`、`auroc_W_h2`、`auroc_W_per_question`、`knockoff_plus`（`threshold`、`n_admitted`、`false_admission_rate`、`gold_recall`）、`checks`（`valid`、`S1`、`S2`、`S3`）、`cell_pass`；顶层为每个骨干通过的数据集数与 `premise`（`pass` / `fail`）。
+文件都在 `--out-dir`（默认 `runs/bka`）；`<骨干>` 为 `--backbone` 的值；按 `--shard k/n` 分片时，文件名在 `.jsonl` 前加 `.s<k>of<n>`，0b、0c、0d 读取时自动合并各片。
+
+- `0a.<数据集>.<骨干>.jsonl`，每题一行：`dataset`、`backbone`、`model`（模型目录名）、`qid`、`routed`、`draft`、`draft_query`、`p0_ids`、`pool_ids`、`pool_texts`（池中段落正文，0b、0c 要用；只留在执行环境，不回传）、`seconds`。
+- `0b.<数据集>.jsonl`，每个（题, 段）一行（两个骨干池子的并集）：`qid`、`pid`、`status`（`ok` / `unparsed` / `no_standin`）、`title`、`entity`、`class`、`standin`、`standin_relaxed`、`n_replaced`、`gold`、`overlap`、`knock_text`（仿冒段落正文，只留在执行环境）。`0b.<数据集>.summary.json`：计数、每个骨干的停止检查（`per_backbone`）、`sanity`（`n_identical_knockoffs`、`n_standin_leaks`）、`stop`、`stop_reasons`。
+- `0c.<数据集>.<骨干>.jsonl`，每题一行：`qid`、`routed`、`h2_missing`、`h2_prefix`、`n_pool`、`n_ok`、`n_rows`、`seconds`（该题 0c 的 GPU 秒）、`gpu_peak_gib`（该题的显存峰值）、`stats`，以及逐段记录的数组 `passages`。逐段记录：`dataset`、`backbone`、`qid`、`pid`、`rank`、`in_p0`、`status`、`title`、`entity`、`class`、`standin`、`n_replaced`、`gold`、`overlap`、`W_h1`、`W_h2`、`W`、`a_h1`、`a_h2`、`a`、`a_knock_h1`、`a_knock_h2`、`A_orig_h1`、`A_knock_h1`、`A_orig_h2`、`A_knock_h2`、`trial_orig_h1`、`trial_knock_h1`、`trial_orig_h2`、`trial_knock_h2`（试写记文字；h2 缺失、或该段不是 `ok` 时为 null）。
+- `0d.summary.json`（纯 ASCII 的 JSON，同时打印到标准输出）：`cells` 为每个（数据集, 骨干）一项，含 `n_questions`、`n_missing`、`n_routed`、`n_h2_missing`、`n_passages`、`n_unparsed`、`n_no_standin`、`n_ok`、`n_nonfinite`、`n_gold`、`n_unrelated`、`n_confusable`、`n_questions_with_gold`、`auroc_W`、`auroc_a`、`auroc_rank`、`delta_auroc`、`p_pos_unrelated`、`p_pos_confusable`、`p_pos_gold`、`p_zero`、`p_zero_by_group`、`auroc_W_h1`、`auroc_W_h2`、`auroc_W_per_question`、`knockoff_plus`（`threshold`、`n_admitted`、`false_admission_rate`、`gold_recall`）、`checks`（`valid`、`S1`、`S2`、`S3`）、`cell_pass`、`notes`（只报告，见 (h)）、`seconds_per_question_0c`、`gpu_peak_gib_max`；顶层为 `per_backbone`（每个骨干通过的数据集数与名单）、`premise`（`pass` / `fail`；不是完整运行时为 `not_evaluated`）、`sanity` 与 `sanity_ok`。
+- `0d.<数据集>.<骨干>.numeric.jsonl`：每段一行，只有题号、段号、`rank`、`in_p0`、`status`、`class`、`gold`、`overlap`、`n_replaced` 与各数值字段，不含正文、标题、替身名或试写。回传逐段记录时只传这个文件。
+- 完整运行指：不带 `--first`，三个数据集、两个骨干都齐，且 0c 没有缺题。0c 有缺题时 0d 报错退出；运行中途想看部分结果，加 `--allow-incomplete`（此时 `premise` 为 `not_evaluated`）。
 
 #### (f) 停止条件
 
@@ -513,12 +502,41 @@ for ds in ("2wikimultihopqa", "hotpotqa", "musique"):
 - 0a 完成后，若任一（数据集, 骨干）中 `unparsed` 段落超过 5%，或至少含一个金标段落的题不到 20%，停止并报告（多半是标题格式或金标字段对不上），不进入 0c。
 - 先做冒烟：Qwen3-8B，每个数据集 5 题，单卡，跑完 0a–0d。检查：每个仿冒段落都与原段落不同；替身名不出现在本题的问题、草稿与池子里；W、a 没有 NaN 或无穷大；记下每题 GPU 秒与显存峰值。不通过即停止并报告。
 - 第 0 步只完整运行一次。不得根据结果修改仿冒规则、题集或判据后重跑；发现实现错误时，修正后全量重跑，并在回传中写明原因与两次的结果。
+- 实现：停止文件用 `--stop-file runs/STOP` 传给 0a、0c。报错时该进程以退出码 1 停止，已写的结果保留，报错写入 `<结果文件>.failed.json`；查明原因后加 `--resume` 续跑（只跳过本片结果文件里已有的题）。0a 之后的停止检查由 0b 做（按骨干分别算：unparsed 的分母是该骨干非布尔题池子里的全部段落；含金标段落的题的比例，分母是该骨干的非布尔题）；不通过时 0b 以退出码 3 结束，结果与 `0b.<数据集>.summary.json` 照写，供检查，0c 拒绝运行。
+- 冒烟命令（单卡，单独的目录；`STEPRAG_MODEL_DIR` 指向 Qwen3-8B）：
+
+```bash
+O="--out-dir runs/bka_smoke --first 5"
+python scripts/bka_probe.py ids
+for D in 2wikimultihopqa hotpotqa musique; do
+  CUDA_VISIBLE_DEVICES=0 python scripts/bka_probe.py 0a --dataset $D --backbone Qwen3-8B $O --stop-file runs/STOP
+  python scripts/bka_probe.py 0b --dataset $D --backbones Qwen3-8B $O
+  CUDA_VISIBLE_DEVICES=0 python scripts/bka_probe.py 0c --dataset $D --backbone Qwen3-8B $O --stop-file runs/STOP
+done
+python scripts/bka_probe.py 0d --backbones Qwen3-8B $O > runs/bka_smoke/0d.stdout.json
+```
+
+  冒烟的检查项对应 0d 输出的 `sanity`：`n_identical_knockoffs = 0`（每个仿冒段落都与原段落不同）、`n_standin_leaks = 0`（替身名不出现在本题的问题、草稿与池子里）、`n_nonfinite = 0`（W、a 没有 NaN 或无穷大），`sanity_ok` 为 true 才算通过；每题 GPU 秒与显存峰值看 `seconds_per_question_0c`、`gpu_peak_gib_max`（逐题值在 0c 记录的 `seconds`、`gpu_peak_gib`；显存峰值是 PyTorch 分配器的峰值，另按第 10.3 节用 nvidia-smi 采样）。冒烟只跑了部分题，`premise` 为 `not_evaluated`。冒烟时 0b 若因题太少触发停止检查，照实报告。
 
 #### (g) 入口脚本与资源
 
-- 入口脚本 `scripts/bka_probe.py`（分 0a、0b、0c、0d 四个阶段）与其单元测试另行提交，本节写入时尚未入库。**入库前不开始第 0 步，执行 agent 不要自行实现**；入库后按脚本文首的命令运行。
-- 四卡；0a、0c 的每卡进程数按第 8.2 节（先 3 个）。0c 每题要开 2N + 1 条分支（N 为池中段数，约 21），约为 StepRead 的两倍；显存超标时先把每卡降为 2 个进程，再调小 `--score-chunk`。按（数据集 × 骨干）把题切片分给各进程，不要留卡空闲。
-- 预算（推算，未实测）：0a 约 1,800 × 1.3 GPU 秒 ≈ 0.7 GPUh；0c 约 1,800 × 2 个位置 × 1–1.5 GPU 秒 ≈ 1–1.5 GPUh；合计约 2–2.5 GPUh，从严 4 GPUh，四卡墙钟约 1 小时以内。
+- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 179 项。
+- 参数错误、缺失输入（环境变量、题集、清单与其构造、示例文件、上游阶段的结果）时，脚本在加载模型之前以退出码 2 报错。0a 运行前（含 `--dry-run`）逐题读一遍金标支撑标题（(d) 0b 第 6 条），字段读不到即报错，不必等 0a 占卡之后才在 0b 发现。`--dry-run` 不加载模型、不检索、不写文件，只检查并打印摘要，正式运行前每一步都可以先 dry-run。0a、0c 检查示例文件每条示例恰好一个答案标记（MuSiQue 若仍是旧示例，即 16 个标记，报错，先做第 9.2 节 (a) 第 3 条）。0c 要求 `STEPRAG_MODEL_DIR` 的目录名与该骨干 0a 记录的 `model` 相同。已有的结果文件不覆盖（续跑加 `--resume`）。
+- 顺序：`ids` →（每个数据集、每个骨干）0a →（每个数据集，两个骨干的 0a 都完成后）0b →（每个数据集、每个骨干）0c → 0d。完整运行的命令：
+
+```bash
+mkdir -p runs/bka
+python scripts/bka_probe.py ids
+# 0a、0c：每个（数据集, 骨干）可用 --shard k/n 切给 n 个进程（第 k 片取清单中下标 mod n = k − 1 的题）；
+# 每个骨干把 STEPRAG_MODEL_DIR 设为该骨干的模型目录；<骨干> 为 Llama-3.1-8B-Instruct 或 Qwen3-8B
+CUDA_VISIBLE_DEVICES=<卡号> python scripts/bka_probe.py 0a --dataset <数据集> --backbone <骨干> --shard <k>/<n> --stop-file runs/STOP > runs/bka/0a.<数据集>.<骨干>.s<k>of<n>.stdout.json 2> runs/bka/0a.<数据集>.<骨干>.s<k>of<n>.stderr.log
+python scripts/bka_probe.py 0b --dataset <数据集> > runs/bka/0b.<数据集>.stdout.json     # 退出码 3：停止检查不通过，停止并报告
+CUDA_VISIBLE_DEVICES=<卡号> python scripts/bka_probe.py 0c --dataset <数据集> --backbone <骨干> --shard <k>/<n> --stop-file runs/STOP > runs/bka/0c.<数据集>.<骨干>.s<k>of<n>.stdout.json 2> runs/bka/0c.<数据集>.<骨干>.s<k>of<n>.stderr.log
+python scripts/bka_probe.py 0d > runs/bka/0d.stdout.json                               # 同时写 runs/bka/0d.summary.json
+```
+
+- 四卡；0a、0c 的每卡进程数按第 8.2 节（先 3 个）。0c 每题要开 2N + 1 条分支（N 为池中段数，约 21），约为 StepRead 的两倍；显存超标时先把每卡降为 2 个进程，再加 `--pair-chunk 8`（每个会话至多 8 对，另加闭卷分支），最后再调小 `--score-chunk`。按（数据集 × 骨干）把题切片分给各进程，不要留卡空闲。
+- 预算（推算，未实测）：0a 约 1,800 × 1.3 GPU 秒 ≈ 0.7 GPUh；0c 的交叉打分逐行进行（每题每个位置约 2N 次单行前向），约 1,800 × 2 个位置 × 1.5–2 GPU 秒 ≈ 1.5–2 GPUh；合计约 2.2–2.7 GPUh，从严 4 GPUh，四卡墙钟约 1 小时以内。
 
 #### (h) 判据（预先写死，不得事后修改）
 
@@ -533,7 +551,8 @@ for ds in ("2wikimultihopqa", "hotpotqa", "musique"):
 
 - 一格通过 = 有效，且 S1、S2、S3 都满足。
 - **前提成立 = 两个骨干各自在至少 2 个数据集上通过**；否则前提不成立，第 0 步的结论即为终点，不进入后续步骤。
-- 只报告、不参与判定：P(W > 0 | 无关段落) 预期在 [0.40, 0.60]，低于 0.40 时在回传中注明（说明换名本身改变了模型行为）；易混淆段落的 P(W > 0)（预期高于 0.6）；knockoff+ 准入段中非金标的比例（预期 ≤ 0.30）；两个探针位置各自的 AUROC。
+- 只报告、不参与判定：P(W > 0 | 无关段落) 预期在 [0.40, 0.60]，低于 0.40 时在回传中注明（说明换名本身改变了模型行为；`notes.p_pos_unrelated_below_0_40`）；易混淆段落的 P(W > 0)（预期高于 0.6）；knockoff+ 准入段中非金标的比例（预期 ≤ 0.30）；两个探针位置各自的 AUROC；AUROC(W) 是否达到探索报告第 5.1 节 P1 的预测值 0.75（`notes.p1_auroc_W_ge_0_75`）。
+- 脚本比较门槛时只留 1e-9 的浮点容差（只消除浮点误差，例如 0.71 − 0.68 算作 0.03），门槛本身不变。
 
 ### 10.3 回传
 
