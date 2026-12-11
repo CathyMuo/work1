@@ -154,3 +154,68 @@ python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/
 
 - BM25 的 title 为单字段，与历史 ES 的 multi_match（txt + title）可能不同。所有对照臂在执行环境内重跑，不与历史 ES 结果直接比较。
 - `bm25_shim.py` 的查询解析已按厂内反馈修复（StandardAnalyzer），但尚未在完整语料上由执行环境复核；第 4 节 (d) 为首次使用的必做检查。
+
+## 7. 本轮决定与主实验执行清单（执行 agent 直接照此执行）
+
+本节是对执行环境反馈 #9 的答复，优先于本文件其它部分中的"默认"或"占位"说明。
+
+### 7.1 已确定的决定
+
+| 项 | 决定 |
+|---|---|
+| 主实验骨干 | 三个：Qwen3-8B、Mistral-7B-Instruct-v0.3、Llama-3.1-8B-Instruct |
+| 主实验数据集 | 2wikimultihopqa、hotpotqa、musique，各 eval1000（`--limit 1000`） |
+| MuSiQue 子集 | eval50、eval150，用 `--ids` 指定题号清单（清单文件见 7.3） |
+| 深度 K | 20，只跑深池，不跑浅池（`--k 5` 不跑） |
+| 每卡进程数 | 2（4 张卡 = 8 个并行进程） |
+| 分片脚本 | 不入库；用执行环境内的临时脚本即可 |
+| 回传粒度 | 每个（数据集 × 骨干）一份汇总 JSON，附一句 StepRead 与 Single 的关键差异 |
+
+### 7.2 开工前检查
+
+1. `git pull` 到最新 `main`（至少包含提交 `e9e6a92` 与 `051600c`）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 109 项）。
+3. `requirements.txt` 中 `sentencepiece`、`protobuf` 已安装。
+4. 三个模型目录都能通过加载验证（第 3 节）。
+5. 检索接口 `localhost:9200` 正常返回结果（单条查询，约 75 毫秒）。
+
+以上任一项失败，停止并报告，不开始主实验。
+
+### 7.3 题号清单
+
+- 题号清单放在 `$STEPRAG_DATA_DIR/qids/`，名称为 `<数据集>_<子集>.json`。
+- MuSiQue 的 eval50、eval150 清单按第 2 节的 `spread_sample` 规则，在 FlashRAG 的 musique dev 文件上生成。
+- 2Wiki、HotpotQA、MuSiQue 的 eval1000 按 dev 文件顺序取前 1000 题（`--limit 1000`，不需要清单文件）。
+
+### 7.4 执行顺序
+
+对每个骨干（Qwen3-8B、Mistral-7B-Instruct-v0.3、Llama-3.1-8B-Instruct）：
+
+```bash
+# 2Wiki、HotpotQA、MuSiQue 各一次 eval1000
+python scripts/run_steprag.py --dataset 2wikimultihopqa --k 20 --limit 1000 --out runs/2wikimultihopqa.<骨干>.k20.eval1000.jsonl --stop-file runs/STOP
+python scripts/run_steprag.py --dataset hotpotqa         --k 20 --limit 1000 --out runs/hotpotqa.<骨干>.k20.eval1000.jsonl --stop-file runs/STOP
+python scripts/run_steprag.py --dataset musique          --k 20 --limit 1000 --out runs/musique.<骨干>.k20.eval1000.jsonl --stop-file runs/STOP
+
+# MuSiQue 子集（按题号清单）
+python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/qids/musique_eval50.json"  --out runs/musique.<骨干>.k20.eval50.jsonl  --stop-file runs/STOP
+python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/qids/musique_eval150.json" --out runs/musique.<骨干>.k20.eval150.jsonl --stop-file runs/STOP
+```
+
+- 每个骨干设置 `STEPRAG_MODEL_DIR` 指向对应模型目录。
+- 每张卡运行 2 个进程：用 `CUDA_VISIBLE_DEVICES` 只露一张卡，同卡两个进程各自负责不同的数据集或骨干，互不写同一个输出文件。
+- 任何一个运行报错，记录错误并继续其它运行；全部结束后统一汇报。
+- `runs/STOP` 存在时，所有进程在下一题前停止。
+
+### 7.5 回传内容
+
+- 每个（数据集 × 骨干）一份汇总 JSON，文件名与运行输出对应（如 `summary.<数据集>.<骨干>.json`）。
+- 每份汇总附一句话：StepRead 与 Single 的关键差异（数值与方向）。
+- 同时回传：每个运行的标准错误日志的最后 50 行、运行环境版本（Python、torch、transformers、pyserini 版本）、GPU 型号与显存峰值。
+- 不回传模型权重、题集原文或检索语料。
+- 另外回传 `bm25_check.py`（指南第 4 节 (d) 使用的核对脚本），以便入库。
+
+### 7.6 注意
+
+- 本轮只跑主实验，不跑新的消融或对照；需要时另行答复。
+- 所有运行只推理，不训练；所有运行使用冻结的推理、计分、提示与路由规则（第 0 节）。
