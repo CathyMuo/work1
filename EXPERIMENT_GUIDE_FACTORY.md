@@ -219,3 +219,40 @@ python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/
 
 - 本轮只跑主实验，不跑新的消融或对照；需要时另行答复。
 - 所有运行只推理，不训练；所有运行使用冻结的推理、计分、提示与路由规则（第 0 节）。
+
+## 8. 第一轮主实验后的诊断（执行 agent 照此执行）
+
+### 8.1 第一轮结果的性质
+
+第一轮主实验（第 7 节）的 15 个运行全部完成、0 失败。结果是**探索性的**：题集与方法的设计阶段都接触过同一批 dev 题，因此任何结论都不能直接作为论文主张。诊断步骤的目的是判断结果的原因，不是挽救结果。
+
+### 8.2 每卡进程数（修正第 7.1 节）
+
+- 实测：同样 60 题，每卡 2 个进程 63.4 题/分，3 个进程 78.2 题/分（四卡合计），4 个进程 75.6 题/分（无提升）。
+- 采用：**每卡 3 个进程，共 12 个**，若显存不足则退回每卡 2 个。
+- 注意：每卡 3 个进程时单卡显存总占用约 75 GB（上限 81.6 GB），须逐卡监控。
+
+### 8.3 诊断 A（需要 GPU）：浅池对照
+
+对 2wikimultihopqa 与 hotpotqa 的 eval1000，各骨干各跑一次浅池（K=5）：
+
+```bash
+python scripts/run_steprag.py --dataset 2wikimultihopqa --k 5 --limit 1000 --out runs/2wikimultihopqa.<骨干>.k5.eval1000.jsonl --stop-file runs/STOP
+python scripts/run_steprag.py --dataset hotpotqa        --k 5 --limit 1000 --out runs/hotpotqa.<骨干>.k5.eval1000.jsonl --stop-file runs/STOP
+```
+
+目的：若浅池（K=5）的掉点明显小于深池（K=20），则掉点来自"池子太深"的干扰。
+
+### 8.4 诊断 B（零 GPU）：按首段是否命中切分
+
+对 2wikimultihopqa 与 hotpotqa 的 eval1000 运行结果，按题切分：
+- 第一组："P0 的 3 段中已经含金标答案"的题（用 `answer_in_passages` 判断）；
+- 第二组：其余题。
+
+分别计算 StepRead 与 Single 的 EM 差。若掉点集中在第一组，即支持"第一遍已经命中时，额外的段落造成干扰"的解释。把两组的题数与差值一并回传。
+
+### 8.5 回传
+
+- 诊断 A、B 的汇总（同第 7.5 节的格式）。
+- 每卡进程数的实测记录（如与 8.2 不同，写明实测值）。
+- 不改任何冻结规则（推理、计分、提示、路由、K=20 的定义）；K=5 只作为对照运行。
