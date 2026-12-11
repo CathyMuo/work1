@@ -64,6 +64,7 @@ def spread_sample(qids, n):
 
 - `$STEPRAG_MODEL_DIR/Qwen3-8B`、`$STEPRAG_MODEL_DIR/Llama-3.1-8B-Instruct`、`$STEPRAG_MODEL_DIR/Mistral-7B-Instruct-v0.3`。
 - 每次运行前把 `STEPRAG_MODEL_DIR` 设为对应模型目录。
+- 模型来源：部分模型只在 ModelScope 协议的缓存中可用（例如 Llama-3.1-8B-Instruct 在执行环境的 ModelScope 缓存中）。下载与加载方式以执行环境的说明为准；本指南只要求目录结构与第 0 节的决定一致。
 - 加载验证：先单独加载一次，做一次闭卷生成，确认能正常结束（输出包含 “So the answer is”）。
 
 ## 4. 检索索引（BM25）

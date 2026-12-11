@@ -2,3 +2,5 @@
 # 以下只供 GPU 部分（scripts/smoke.py、scripts/run_steprag.py）使用；只推理，不训练。
 torch>=2.6
 transformers>=4.51,<4.52
+sentencepiece
+protobuf
