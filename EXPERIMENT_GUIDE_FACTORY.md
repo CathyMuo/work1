@@ -69,7 +69,7 @@ def spread_sample(qids, n):
 
 ## 4. 检索索引（BM25）
 
-**(a) 语料**：wiki-18（21,015,324 段，字段 `id`、`contents`，标题在 `contents` 首行的双引号中）。
+**(a) 语料**：wiki-18（21,015,324 段，字段 `id`、`contents`，标题取 `contents` 的首行：首行以一对外层双引号包住时取引号内文字，否则取整行；见第 10.2 节 (d) 0b 第 1 条的改动登记）。
 
 **(b) 建索引**（pyserini 的 Lucene 索引，不词干）：
 
@@ -112,7 +112,7 @@ python scripts/check_env.py
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 ```
-预期：全部通过（当前 190 项）。
+预期：全部通过（当前 200 项）。
 
 ### 第 3 步：V0（已完成，不重跑）
 
@@ -174,7 +174,7 @@ python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/
 ### 7.2 开工前检查
 
 1. `git pull` 到最新 `main`（至少包含提交 `e9e6a92` 与 `051600c`）。
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 190 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 200 项）。
 3. `requirements.txt` 中 `sentencepiece`、`protobuf` 已安装。
 4. 三个模型目录都能通过加载验证（第 3 节）。
 5. 检索接口 `localhost:9200` 正常返回结果（单条查询，约 75 毫秒）。
@@ -274,7 +274,7 @@ MuSiQue 示例（`steprag/examples/musique_examples.json`）的推理过程末�
 #### (a) 开工前检查（任一项不通过即停止并报告）
 
 1. `git pull` 到最新 `main`，至少包含提交 `6bdb56b`（修正 MuSiQue 示例）与新增第 10 节的提交。（本节旧版写的 `3e27eeb` 早于示例修正，不够新。）
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 190 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 200 项）。
 3. **重新生成 MuSiQue 的示例文件。** 运行时读的是 `$STEPRAG_DATA_DIR/demos/musique.json`，不是仓库里的 `steprag/examples/musique_examples.json`；第一轮用的那份是旧示例。先备份旧文件，再由仓库中修正后的示例重新生成，最后核对：
 
 ```bash
@@ -452,7 +452,8 @@ python scripts/bka_probe.py ids              # 三个数据集；加 --dry-run �
 **0a 草稿与池子（GPU）。** 对每题、每个骨干：P0 = BM25 前 3（以问题为查询）；草稿 d = Single(q, P0)（与 `run_steprag.py` 相同的提示与贪心生成）；池子 C = P0 ∪ 草稿查询的 BM25 前 20（`build_pool`，K = 20，与 StepRead 相同）。布尔题按冻结路由判定，记 `routed = true`，不进入后续步骤。
 
 **0b 构造仿冒段落（CPU；两个骨干的 0a 都完成后再做）。** 对池中每段 c：
-1. 标题 t：段落正文的第一行，去掉首尾空白与外层的一对双引号（wiki-18 的格式）。第一行不是带双引号的标题时，记为 `unparsed`，不进入统计。
+1. 标题 t：段落正文的第一行，去掉首尾空白。这一行以一对外层双引号包住（以双引号开头、以双引号结尾）时，t 取引号内的文字；不带外层双引号时（包括引号不成对，例如标题本身以引号开头、不以引号结尾），t 取整行。第一行为空或只有空白时，记为 `unparsed`，不进入统计。三个数据集用同一条规则。
+   - 改动登记（2026-12-14，第 0 步冒烟之后、完整运行之前）：本条原写“去掉首尾空白与外层的一对双引号（wiki-18 的格式）。第一行不是带双引号的标题时，记为 `unparsed`”。改动原因：执行环境反馈 #12 的冒烟中，hotpotqa 的 0b `unparsed` 占 7.84%，超过 (f) 的 5% 门槛，0b 停止；执行环境抽样 wiki-18 段落，89.87% 的第一行带双引号，10.13% 不带，不带引号的段落第一行同样是标题，原规则把这些段落都记成了 `unparsed`。改动内容：带外层双引号时取引号内的文字（与原规则相同），不带时取整行；标题这一层只在第一行为空或只有空白时记 `unparsed`，第 2 条（e 少于 2 个字符记为 `unparsed`）不变。这条改动是看过冒烟结果之后作出的，不是预先登记的规则；完整运行尚未开始，(f) 的“第 0 步只完整运行一次”照旧适用。门槛不变：任一（数据集, 骨干）中 `unparsed` 超过 5%，或含金标段落的题不到 20%，仍然停止；第 2–8 条、0c、0d 与 (h) 的判据也都不变。适用范围：三个数据集统一适用，不只是 hotpotqa。0b 汇总的 `per_backbone` 另记 `n_title_unquoted`（该骨干非布尔题池子里第一行不带外层双引号、按整行取标题的段数，分母与 `unparsed` 相同），只报告，不参与判定，回传时一并写明。冒烟按 (f) 重做，换新的 `--out-dir`（例如 `runs/bka_smoke2`），旧目录保留，作为这次停止的记录。
 2. 主语实体 e：t 去掉结尾的括号消歧义部分（如 “Mercury (planet)” → “Mercury”）。e 少于 2 个字符时，记为 `unparsed`。
 3. 类别：在段落正文（第一行之后）中按下表数每类关键词的出现次数（不区分大小写，整词匹配），取次数最多的一类；全为 0 或最多的不止一类时记为 `other`。
 
@@ -522,7 +523,7 @@ python scripts/bka_probe.py 0d --backbones Qwen3-8B $O > runs/bka_smoke/0d.stdou
 
 #### (g) 入口脚本与资源
 
-- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 190 项。
+- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 200 项。
 - 参数错误、缺失输入（环境变量、题集、清单与其构造、示例文件、上游阶段的结果）时，脚本在加载模型之前以退出码 2 报错。0a 运行前（含 `--dry-run`）逐题读一遍金标支撑标题（(d) 0b 第 6 条），有题读不到即报错（读完整个清单再报，写明读不到的题数、前 5 个题号与第一题缺的字段），不必等 0a 占卡之后才在 0b 发现。`--dry-run` 不加载模型、不检索、不写文件，只检查并打印摘要，正式运行前每一步都可以先 dry-run。0a、0c 检查示例文件每条示例恰好一个答案标记（MuSiQue 若仍是旧示例，即 16 个标记，报错，先做第 9.2 节 (a) 第 3 条）。0c 要求 `STEPRAG_MODEL_DIR` 的目录名与该骨干 0a 记录的 `model` 相同。已有的结果文件不覆盖（续跑加 `--resume`）。
 - 顺序：`ids` →（每个数据集、每个骨干）0a →（每个数据集，两个骨干的 0a 都完成后）0b →（每个数据集、每个骨干）0c → 0d。完整运行的命令：
 

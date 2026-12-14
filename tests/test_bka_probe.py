@@ -2,7 +2,8 @@
 """scripts/bka_probe.py（指南第 10.2 节，D-1 第 0 步）的 CPU 单测：假分词器、假模型、假检索，不需要 torch。
 
 覆盖：统计公式（AUROC、ΔAUROC、P(W > 0)、knockoff+、按题 AUROC、W 的反对称与交叉打分的接线）、门槛与前提判定、
-停止条件（停止文件、0b 的停止检查、出错即停）、替身名（规则与确定性）、类别规则、标题 / 实体 / 仿冒段落规则、
+停止条件（停止文件、0b 的停止检查、出错即停）、替身名（规则与确定性）、类别规则、标题 / 实体 / 仿冒段落规则
+（标题：第一行带外层双引号取引号内、否则取整行，只在第一行为空或只有空白时记 unparsed，反馈 #12）、
 金标字段（含 FlashRAG 版 MuSiQue 的 question_decomposition[*].support_paragraph，反馈 #11）、题号清单的构造、
 dry-run 不加载模型、参数与输入有误时在加载模型之前退出，以及 ids → 0a → 0b → 0c → 0d 全流程。"""
 import contextlib
@@ -50,7 +51,7 @@ CORPUS = {
     "p10": '"Cat Hill"\nCat Hill is a writer. She wrote a novel. Hill died in Rome.',
     "p6": '"Rome"\nRome is a city in a region.',
     "p11": '"Old Town 42"\nOld Town 42 is a village in a county.',
-    "u1": 'No title line here\nJust text.',
+    "u1": ' \t \nNo title line. Just text.',                     # 第一行只有空白：unparsed（反馈 #12 之后的规则）
     "u2": '"X"\nX is a letter.',
 }
 QA, QB, QC = "q2000", "q2001", "q2002"
@@ -260,8 +261,6 @@ class TestRules(unittest.TestCase):
         self.assertEqual(bka.subject_entity(t), "Mercury")
         self.assertEqual(bka.parse_title('  "A B"  \nbody'), "A B")
         self.assertEqual(bka.subject_entity("(I Can't Get No) Satisfaction"), "(I Can't Get No) Satisfaction")
-        self.assertIsNone(bka.parse_title("Mercury\nMercury is a planet."))     # 第一行不是带双引号的标题
-        self.assertIsNone(bka.parse_title('"Mercury\nbody'))
         self.assertIsNone(bka.subject_entity("X (letter)"))                     # 少于 2 个字符
         self.assertIsNone(bka.parse_passage('"(Untitled)"\nbody'))
         self.assertEqual(bka.parse_passage(CORPUS["p5"])["entity"], "Sun Song")
@@ -374,6 +373,144 @@ class TestRules(unittest.TestCase):
         qrows = {"q": {"question": "Who?", "answers": ["x"], "gold_titles": ["Sun Song (film)", "Cat Hill (writer)"]}}
         rows, _ = bka.build_0b(DS, ["q"], qrows, recs)
         self.assertEqual([(r["pid"], r["gold"]) for r in rows], [("p5", True), ("p10", False)])   # 括号部分也要相同
+
+
+# ================================================================ 标题规则（10.2 (d) 0b 第 1 条，反馈 #12 之后）
+class TestTitleRule(unittest.TestCase):
+    """第一行带一对外层双引号时取引号内的文字，否则取整行；标题这一层只在第一行为空或只有空白时记 unparsed。
+    第 2 条（e 少于 2 个字符记 unparsed）不变，对两种形式一样适用。"""
+
+    def check(self, cases, form):
+        for text, t in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(bka.title_line(text), (t, form))
+                self.assertEqual(bka.parse_title(text), t)
+
+    def test_quoted(self):
+        self.check({'"Mercury (planet)"\nMercury is the smallest planet.': "Mercury (planet)",
+                    '  "A B"  \nbody': "A B",                              # 先去首尾空白，再去外层的一对引号
+                    '"Foo "Bar" Baz"\nbody': 'Foo "Bar" Baz',              # 只去外层的一对，里面的引号保留
+                    '" A B "\nbody': " A B ",                              # 引号内的文字原样保留（与改动前相同）
+                    '"Mercury"': "Mercury",                                # 只有一行
+                    '"Mercury"\r\nbody': "Mercury"}, bka.TITLE_QUOTED)
+
+    def test_unquoted(self):
+        self.check({"Mercury\nMercury is a planet.": "Mercury",
+                    "  Mercury (planet) \t\nbody": "Mercury (planet)",     # 整行去掉首尾空白
+                    'Foo "Bar" Baz\nbody': 'Foo "Bar" Baz',
+                    "Mercury": "Mercury",
+                    "Mercury\r\nbody": "Mercury"}, bka.TITLE_UNQUOTED)
+        for pid in ("p1", "p5", "p9", "p13"):              # 同一段去掉那对引号：标题、主语实体、类别都不变
+            title, body = CORPUS[pid].split("\n", 1)
+            with self.subTest(pid=pid):
+                self.assertEqual(bka.parse_passage(title[1:-1] + "\n" + body), bka.parse_passage(CORPUS[pid]))
+
+    def test_unpaired_quotes(self):
+        # 引号不成对不算“一对外层双引号”：整行（连同那个引号）作为标题，不记 unparsed
+        self.check({'"Mercury\nbody': '"Mercury',
+                    'Mercury"\nbody': 'Mercury"',
+                    '"Big" Ann Lee\nbody': '"Big" Ann Lee',                # 以引号开头、不以引号结尾
+                    'Song "Blue"\nbody': 'Song "Blue"',                    # 以引号结尾、不以引号开头
+                    '"\nbody': '"'}, bka.TITLE_UNQUOTED)                   # 只有一个引号
+        self.assertEqual(bka.parse_passage('"Big" Ann Lee\n"Big" Ann Lee is a singer.')["entity"], '"Big" Ann Lee')
+        self.assertIsNone(bka.parse_passage('"\nbody'))                    # 标题只有 1 个字符：按第 2 条记 unparsed
+
+    def test_empty_first_line(self):
+        for text in ("", "\n", "\nMercury is a planet.", '\n"Mercury"\nMercury is a planet.'):   # 不往下一行找标题
+            with self.subTest(text=text):
+                self.assertEqual(bka.title_line(text), (None, None))
+                self.assertIsNone(bka.parse_title(text))
+                self.assertIsNone(bka.parse_passage(text))
+
+    def test_whitespace_only_first_line(self):
+        for text in (" \nbody", "   \t \nbody", "\r\nbody", '\t\r\n"Mercury"\nbody', "\u3000\xa0 \nbody", "   "):
+            with self.subTest(text=text):
+                self.assertEqual(bka.title_line(text), (None, None))
+                self.assertIsNone(bka.parse_title(text))
+                self.assertIsNone(bka.parse_passage(text))
+
+    def test_title_none_only_when_first_line_blank(self):
+        firsts = ["", " ", "\t", "\r", " \t\r ", "\u3000", '"', '""', '" "', "'", "x", "X Y", '"X', 'X"', '"X"',
+                  "(x)", '"(x)"', "  a  ", "...", "caf\u00e9", "Mercury (planet)", '""Big" Al"', "0"]
+        for first in firsts:
+            for rest in ("", "\nbody", '\n"Second"\nthird'):
+                text = first + rest
+                with self.subTest(text=text):
+                    t, form = bka.title_line(text)
+                    self.assertEqual(bka.parse_title(text), t)
+                    if first.strip() == "":
+                        self.assertEqual((t, form), (None, None))
+                    else:
+                        self.assertIn(form, (bka.TITLE_QUOTED, bka.TITLE_UNQUOTED))
+                        self.assertIn(t, first)                            # 标题只取自第一行
+
+    def test_entity_rule_unchanged_for_both_forms(self):
+        # 第 2 条不变：e（去掉结尾的括号部分）少于 2 个字符时记 unparsed；带引号与不带引号一样
+        for text in ('"X"\nX is a letter.', "X\nX is a letter.", '"X (letter)"\nbody', "X (letter)\nbody",
+                     '"(Untitled)"\nbody', "(Untitled)\nbody", '""\nbody', '" "\nbody'):
+            with self.subTest(text=text):
+                self.assertIsNotNone(bka.parse_title(text))               # 标题这一层不记 unparsed
+                self.assertIsNone(bka.parse_passage(text))               # 实体这一层按第 2 条记 unparsed
+        self.assertEqual(bka.parse_passage("Al\nAl is a singer.")["entity"], "Al")
+        self.assertEqual(bka.parse_passage('"Al"\nAl is a singer.')["entity"], "Al")
+
+    def test_build_0b_unparsed_only_blank_first_lines(self):
+        q1 = {"t_quoted": '"Ann Lee"\nAnn Lee is a singer. She was born in Rome.',
+              "t_plain": "Bob Ray (actor)\nBob Ray is an actor. He was born in Oslo.",
+              "t_unpaired": '"Big" Cid Fox\n"Big" Cid Fox is a writer. He died in Lima.',
+              "t_empty": "\nDee Orr is a singer. She was born in Kyiv.",
+              "t_blank": " \t \nEve Kim is a singer. She was born in Baku."}
+        q2 = {"s_quoted": '"Gil Ito"\nGil Ito is a singer. He was born in Riga.',
+              "s_plain": "Hal Uno\nHal Uno is a player. He was born in Pune."}
+        texts = dict(q1, **q2)
+
+        def rec(pool):
+            return {"routed": False, "draft": "", "pool_ids": list(pool), "pool_texts": [texts[p] for p in pool]}
+
+        recs = {QWEN: {"q1": rec(q1), "q2": rec(q2)},                      # 两个骨干的池子不同：计数按骨干分别算
+                LLAMA: {"q1": rec(["t_quoted", "t_empty", "t_blank"]), "q2": rec(q2)}}
+        qrows = {"q1": {"question": "Who is Bob Ray?", "answers": ["an actor"], "gold_titles": ["Bob Ray (actor)"]},
+                 "q2": {"question": "Who is Gil Ito?", "answers": ["a singer"], "gold_titles": ["Gil Ito"]}}
+        for ds in bka.DATASETS:                                            # 三个数据集同一规则
+            with self.subTest(dataset=ds):
+                rows, summ = bka.build_0b(ds, ["q1", "q2"], qrows, recs)
+                by = {r["pid"]: r for r in rows}
+                self.assertEqual({p for p, r in by.items() if r["status"] == "unparsed"}, {"t_empty", "t_blank"})
+                self.assertEqual(summ["status_counts"], {"ok": 5, "unparsed": 2, "no_standin": 0})
+                pb = summ["per_backbone"][QWEN]
+                self.assertEqual((pb["n_passages"], pb["n_unparsed"], pb["n_title_unquoted"]), (7, 2, 3))
+                self.assertAlmostEqual(pb["unparsed_share"], 2 / 7)
+                pb = summ["per_backbone"][LLAMA]
+                self.assertEqual((pb["n_passages"], pb["n_unparsed"], pb["n_title_unquoted"]), (5, 2, 1))
+                self.assertEqual(summ["sanity"], {"n_identical_knockoffs": 0, "n_standin_leaks": 0})
+                r = by["t_plain"]                                          # 不带引号的金标段落照常走后续各条
+                self.assertEqual((r["title"], r["entity"], r["class"], r["gold"], r["overlap"]),
+                                 ("Bob Ray (actor)", "Bob Ray", "person", True, True))
+                z = r["standin"]
+                self.assertIn(z, ("Gil Ito", "Hal Uno"))
+                self.assertEqual(r["knock_text"], f"{z} (actor)\n{z} is an actor. He was born in Oslo.")
+                self.assertEqual(r["n_replaced"], 1)
+                u = by["t_unpaired"]
+                self.assertEqual((u["title"], u["entity"], u["status"], u["standin_relaxed"]),
+                                 ('"Big" Cid Fox', '"Big" Cid Fox', "ok", True))
+                self.assertTrue(by["s_quoted"]["gold"])
+                self.assertEqual((by["s_plain"]["entity"], by["s_plain"]["status"]), ("Hal Uno", "ok"))
+
+    def test_thresholds_unchanged(self):
+        # 门槛不变：unparsed 超过 5% 才停（正好 5% 不停）；含金标段落的题的门槛仍为 20%
+        def summary(n_titled, n_blank):
+            pool = [f"g{i}" for i in range(n_titled)] + [f"b{i}" for i in range(n_blank)]
+            texts = ["Gold Lake\nGold Lake is a lake." if p[0] == "g" else " \nNo title." for p in pool]
+            recs = {QWEN: {"q": {"routed": False, "draft": "", "pool_ids": pool, "pool_texts": texts}}}
+            qrows = {"q": {"question": "Where?", "answers": ["x"], "gold_titles": ["Gold Lake"]}}
+            return bka.build_0b(DS, ["q"], qrows, recs)[1]
+
+        s = summary(19, 1)                                                 # 1 / 20 = 5%：不停
+        self.assertEqual(s["per_backbone"][QWEN]["unparsed_share"], 0.05)
+        self.assertEqual((s["per_backbone"][QWEN]["stop_unparsed"], s["stop"]), (False, False))
+        s = summary(18, 1)                                                 # 1 / 19 ≈ 5.3%：停
+        self.assertEqual((s["per_backbone"][QWEN]["stop_unparsed"], s["stop"]), (True, True))
+        self.assertEqual(s["rules"], {"max_unparsed_share": 0.05, "min_gold_question_share": 0.2})
 
 
 # ================================================================ MuSiQue 的金标支撑标题（FlashRAG 版结构，反馈 #11）
@@ -665,6 +802,58 @@ class TestPipeline(CliCase):
         self.assertEqual(len(num), 10)
         self.assertFalse({"title", "entity", "standin", "trial_orig_h1", "knock_text"} & set().union(*num))
 
+    def test_unquoted_titles_treated_like_quoted(self):
+        """反馈 #12 的情形：池中超过 5% 的段落第一行不带双引号。改后的规则下这些段落照常解析，0b 不停；
+        除了仿冒段落第一行少了那对引号，0b、0c、0d 的结果与带引号的同一批段落完全相同（假模型不看引号）。"""
+        self.run_to_0b()
+        for bb in (LLAMA, QWEN):
+            self.ok(*self.stage("0c", bb))
+        d_ref = self.ok(*self.o("0d", "--datasets", DS, "--first", "3"))
+        b_ref = read_lines(self.path("0b", DS, "jsonl"))
+        c_ref = {bb: read_lines(self.path("0c", DS, bb, "jsonl")) for bb in (LLAMA, QWEN)}
+
+        def unquote(s):
+            title, body = s.split("\n", 1)
+            return title[1:-1] + "\n" + body
+
+        plain = {pid: unquote(CORPUS[pid]) for pid in ("p1", "p3", "p9", "p13", "p5")}
+        self.out = os.path.join(self.tmp.name, "runs_plain")
+        with mock.patch.dict(CORPUS, plain):
+            summ = self.run_to_0b()
+            for bb in (LLAMA, QWEN):
+                self.ok(*self.stage("0c", bb))
+            d = self.ok(*self.o("0d", "--datasets", DS, "--first", "3"))
+        self.assertFalse(summ["stop"])
+        for bb in (LLAMA, QWEN):
+            pb = summ["per_backbone"][bb]
+            self.assertEqual((pb["n_passages"], pb["n_unparsed"], pb["n_title_unquoted"]), (10, 0, 5))   # 一半不带引号
+        self.assertTrue(d["sanity_ok"], d["sanity"])
+
+        b_new = read_lines(self.path("0b", DS, "jsonl"))
+        self.assertEqual(len(b_new), len(b_ref))
+        for r_new, r_ref in zip(b_new, b_ref):
+            exp = dict(r_ref)
+            if r_ref["pid"] in plain and r_ref["knock_text"] is not None:
+                exp["knock_text"] = unquote(r_ref["knock_text"])
+            self.assertEqual(r_new, exp)
+        for bb in (LLAMA, QWEN):
+            c_new = read_lines(self.path("0c", DS, bb, "jsonl"))
+            self.assertEqual([x["qid"] for x in c_new], [x["qid"] for x in c_ref[bb]])
+            for q_new, q_ref in zip(c_new, c_ref[bb]):
+                self.assertEqual(len(q_new["passages"]), len(q_ref["passages"]))
+                for p_new, p_ref in zip(q_new["passages"], q_ref["passages"]):
+                    for k in p_ref:
+                        if k in bka.PASSAGE_NUMERIC:
+                            self.assertAlmostEqual(p_new[k], p_ref[k], places=9, msg=k)
+                        else:
+                            self.assertEqual(p_new[k], p_ref[k], k)
+        keys = ("n_passages", "n_unparsed", "n_ok", "n_gold", "n_unrelated", "auroc_W", "auroc_a", "p_pos_unrelated")
+
+        def pick(cells):
+            return [{k: c[k] for k in keys} for c in cells]
+
+        self.assertEqual(pick(d["cells"]), pick(d_ref["cells"]))
+
     def test_shards_merge(self):
         self.ok("ids", "--datasets", DS)
         for bb in (LLAMA, QWEN):
@@ -736,6 +925,7 @@ class TestStopConditions(CliCase):
         self.assertEqual([x["qid"] for x in read_lines(self.path("0c", DS, QWEN, "jsonl"))], [QA])
 
     def test_unparsed_over_5_percent_stops_before_0c(self):
+        # u1：第一行只有空白（标题这一层 unparsed）；u2：标题 “X”，e 少于 2 个字符（第 2 条）
         self.retriever = FakeRetriever(p0_map={QTEXT[QA]: ["u1", "p1", "p3"], QTEXT[QB]: ["p4", "p5", "u2"]})
         self.ok("ids", "--datasets", DS)
         for bb in (LLAMA, QWEN):
@@ -745,6 +935,10 @@ class TestStopConditions(CliCase):
         summ = json.loads(out)
         self.assertTrue(summ["stop"])
         self.assertTrue(summ["per_backbone"][LLAMA]["stop_unparsed"])
+        pb = summ["per_backbone"][LLAMA]
+        self.assertEqual((pb["n_unparsed"], pb["n_passages"], pb["n_title_unquoted"]), (2, 10, 0))
+        self.assertEqual({r["pid"] for r in read_lines(self.path("0b", DS, "jsonl")) if r["status"] == "unparsed"},
+                         {"u1", "u2"})
         self.assertFalse(summ["per_backbone"][LLAMA]["stop_gold"])
         self.assertTrue(os.path.isfile(self.path("0b", DS, "summary.json")))      # 结果照写，供检查
         self.refused(self.stage("0c", LLAMA), "停止检查不通过")

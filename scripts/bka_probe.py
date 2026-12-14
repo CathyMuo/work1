@@ -93,6 +93,7 @@ OTHER = "other"
 OVERLAP_STOPWORDS = frozenset(("of in on at to for by and or from with de la le les el del da di du der die das von van "
                                "y").split())
 STATUS_OK, STATUS_UNPARSED, STATUS_NO_STANDIN = "ok", "unparsed", "no_standin"
+TITLE_QUOTED, TITLE_UNQUOTED = "quoted", "unquoted"     # 第一行的两种形式（10.2 (d) 0b 第 1 条）
 
 EXIT_OK, EXIT_RUNTIME, EXIT_INPUT, EXIT_STOP = 0, 1, 2, 3
 VOLATILE_FIELDS = ("seconds", "gpu_peak_gib", "stats")       # 重复记录比较时忽略的字段
@@ -447,12 +448,22 @@ _CLASS_RE = {c: re.compile(_LB + "(?:" + "|".join(map(re.escape, kws)) + ")" + _
              for c, kws in CLASS_KEYWORDS.items()}
 
 
-def parse_title(text: str) -> Optional[str]:
-    """标题 t：正文第一行去掉首尾空白与外层的一对双引号；第一行不是带双引号的标题时返回 None（unparsed）。"""
+def title_line(text: str) -> Tuple[Optional[str], Optional[str]]:
+    """10.2 (d) 0b 第 1 条（反馈 #12 之后的规则，见该条的改动登记）。返回（标题 t, 第一行的形式）。
+    正文第一行去掉首尾空白：以一对外层双引号包住（以双引号开头、以双引号结尾，至少 2 个字符）时，t 取引号内的文字，
+    形式为 quoted；否则（不带双引号，或引号不成对），t 取整行，形式为 unquoted；第一行为空或只有空白时返回
+    (None, None)（unparsed）。三个数据集同一规则。"""
     first = str(text).split("\n", 1)[0].strip()
+    if not first:
+        return None, None
     if len(first) >= 2 and first[0] == '"' and first[-1] == '"':
-        return first[1:-1]
-    return None
+        return first[1:-1], TITLE_QUOTED
+    return first, TITLE_UNQUOTED
+
+
+def parse_title(text: str) -> Optional[str]:
+    """标题 t（规则见 title_line）；只在第一行为空或只有空白时返回 None（unparsed）。"""
+    return title_line(text)[0]
 
 
 def subject_entity(title: str) -> Optional[str]:
@@ -580,6 +591,7 @@ def build_0b(dataset: str, qids: Sequence[str], qrows: Dict[str, dict], recs: Di
                     order.append(pid)
         per_q[q] = order
     info = {pid: parse_passage(txt) for pid, txt in texts.items()}
+    forms = {pid: title_line(txt)[1] for pid, txt in texts.items()}     # 只用于报告 n_title_unquoted
     by_class: Dict[str, Set[str]] = {}
     for inf in info.values():
         if inf is not None:
@@ -631,13 +643,15 @@ def build_0b(dataset: str, qids: Sequence[str], qrows: Dict[str, dict], recs: Di
         nonrouted = [q for q in qids if not recs[bb][q].get("routed")]
         pairs = [(q, pid) for q in nonrouted for pid in (recs[bb][q].get("pool_ids") or [])]
         n_unp = sum(1 for k in pairs if by_key[k]["status"] == STATUS_UNPARSED)
+        n_unq = sum(1 for _, pid in pairs if forms[pid] == TITLE_UNQUOTED)    # 只报告，不参与判定
         n_qg = sum(1 for q in nonrouted if any(by_key[(q, pid)]["gold"] for pid in recs[bb][q].get("pool_ids") or []))
         unp_share = n_unp / len(pairs) if pairs else None
         gq_share = n_qg / len(nonrouted) if nonrouted else None
         stop_unp = unp_share is None or unp_share > MAX_UNPARSED_SHARE + EPS
         stop_gold = gq_share is None or gq_share < MIN_GOLD_QUESTION_SHARE - EPS
         per_bb[bb] = {"n_questions": len(qids), "n_routed": len(qids) - len(nonrouted), "n_passages": len(pairs),
-                      "n_unparsed": n_unp, "unparsed_share": unp_share, "n_questions_with_gold": n_qg,
+                      "n_unparsed": n_unp, "unparsed_share": unp_share, "n_title_unquoted": n_unq,
+                      "n_questions_with_gold": n_qg,
                       "gold_question_share": gq_share, "stop_unparsed": stop_unp, "stop_gold": stop_gold}
         if stop_unp:
             reasons.append(f"{bb}: unparsed share {unp_share} > {MAX_UNPARSED_SHARE} (or no passages)")
