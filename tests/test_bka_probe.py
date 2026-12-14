@@ -3,8 +3,8 @@
 
 覆盖：统计公式（AUROC、ΔAUROC、P(W > 0)、knockoff+、按题 AUROC、W 的反对称与交叉打分的接线）、门槛与前提判定、
 停止条件（停止文件、0b 的停止检查、出错即停）、替身名（规则与确定性）、类别规则、标题 / 实体 / 仿冒段落规则、
-金标字段、题号清单的构造、dry-run 不加载模型、参数与输入有误时在加载模型之前退出，以及 ids → 0a → 0b → 0c → 0d
-全流程。"""
+金标字段（含 FlashRAG 版 MuSiQue 的 question_decomposition[*].support_paragraph，反馈 #11）、题号清单的构造、
+dry-run 不加载模型、参数与输入有误时在加载模型之前退出，以及 ids → 0a → 0b → 0c → 0d 全流程。"""
 import contextlib
 import hashlib
 import importlib.util
@@ -86,6 +86,41 @@ def write_json(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(obj, f)
+
+
+def musique_metadata(*titles, supporting=True):
+    """FlashRAG 版 MuSiQue 的 metadata（反馈 #11 第五节的字段结构）：每个子问题一项，支撑段落在 support_paragraph 里。"""
+    steps = [{"id": 100 + i, "question": f"Sub-question {i}?", "answer": f"Answer {i}", "paragraph_support_idx": i,
+              "support_paragraph": {"idx": i, "title": t, "paragraph_text": f"{t} is mentioned here.",
+                                    "is_supporting": supporting}}
+             for i, t in enumerate(titles)]
+    return {"answerable": True, "question_decomposition": steps}
+
+
+MUSIQUE_N = 2417             # MuSiQue dev 全集的题数：去掉 eval1000、eval50、eval150 后正好剩 1,302 题
+
+
+def musique_ids(n=MUSIQUE_N):
+    return [f"dev_{i}" for i in range(n)]
+
+
+def musique_probe300(ids):
+    """10.2 (b) 的 MuSiQue 清单构造，在测试里独立写一遍（不调 probe_candidates），用来核对脚本。"""
+    used = set(ids[:1000]) | set(bka.spread_sample(ids, 50)) | set(bka.spread_sample(ids, 150))
+    return bka.spread_sample([q for q in ids if q not in used], 300)
+
+
+def write_musique(data_dir, n=MUSIQUE_N, rows=None):
+    """写 MuSiQue 题集（FlashRAG 版结构）与 eval50、eval150 清单。rows：题号 → (问题, 答案, metadata)，覆盖默认行。"""
+    ids, rows = musique_ids(n), rows or {}
+    os.makedirs(os.path.join(data_dir, "musique"), exist_ok=True)
+    with open(os.path.join(data_dir, "musique", "questions.jsonl"), "w", encoding="utf-8") as f:
+        for i, q in enumerate(ids):
+            text, answers, md = rows.get(q, (f"What is filler {i}?", ["x"], musique_metadata(f"Filler {i}", "Hub")))
+            f.write(json.dumps({"id": q, "question": text, "golden_answers": answers, "metadata": md}) + "\n")
+    write_json(os.path.join(data_dir, "qids", "musique_eval50.json"), bka.spread_sample(ids, 50))
+    write_json(os.path.join(data_dir, "qids", "musique_eval150.json"), bka.spread_sample(ids, 150))
+    return ids
 
 
 def read_lines(path):
@@ -290,14 +325,13 @@ class TestRules(unittest.TestCase):
         self.assertEqual(bka.gold_titles_of(row, DS, "q"), ["T1", "T2"])
         row = {"metadata": {"supporting_facts": [["T1", 0], ["T2", 3]]}}
         self.assertEqual(bka.gold_titles_of(row, "hotpotqa", "q"), ["T1", "T2"])
-        row = {"metadata": {"paragraphs": [{"title": "A", "is_supporting": True}, {"title": "B", "is_supporting": False},
-                                           {"title": "C", "is_supporting": 1}]}}
-        self.assertEqual(bka.gold_titles_of(row, "musique", "q"), ["A", "C"])
-        bad = [({}, DS), ({"metadata": {"supporting_facts": "T1"}}, DS), ({"metadata": {}}, "musique"),
-               ({"metadata": {"paragraphs": [{"title": "A", "is_supporting": "yes"}]}}, "musique"),
-               ({"metadata": {"paragraphs": [{"title": "A"}]}}, "musique")]
+        self.assertEqual(bka.gold_titles_of({"metadata": musique_metadata("A", "B")}, "musique", "q"), ["A", "B"])
+        bad = [({}, DS), ({"metadata": {"supporting_facts": "T1"}}, DS),
+               ({"metadata": musique_metadata("A")}, DS), ({"metadata": musique_metadata("A")}, "hotpotqa"),
+               ({"metadata": {"supporting_facts": [["T1", 0]]}}, "musique"),     # 各数据集只读自己的字段
+               ({}, "musique"), ({"metadata": {}}, "musique")]
         for r, ds in bad:
-            with self.subTest(row=r), self.assertRaises(bka.InputError):
+            with self.subTest(row=r, ds=ds), self.assertRaises(bka.InputError):
                 bka.gold_titles_of(r, ds, "q")
 
     def test_overlap_words(self):
@@ -340,6 +374,87 @@ class TestRules(unittest.TestCase):
         qrows = {"q": {"question": "Who?", "answers": ["x"], "gold_titles": ["Sun Song (film)", "Cat Hill (writer)"]}}
         rows, _ = bka.build_0b(DS, ["q"], qrows, recs)
         self.assertEqual([(r["pid"], r["gold"]) for r in rows], [("p5", True), ("p10", False)])   # 括号部分也要相同
+
+
+# ================================================================ MuSiQue 的金标支撑标题（FlashRAG 版结构，反馈 #11）
+class TestMusiqueGoldTitles(unittest.TestCase):
+    """金标支撑标题 = metadata.question_decomposition[*].support_paragraph 里 is_supporting 为真的段落的 title；
+    结构读不到时报错（写明题号与字段），不跳过、不补造。"""
+    QID = "dev_1000"
+
+    def titles(self, md):
+        return bka.gold_titles_of({"id": self.QID, "metadata": md}, "musique", self.QID)
+
+    def refused(self, md, *expected):
+        with self.assertRaises(bka.InputError) as cm:
+            self.titles(md)
+        msg = str(cm.exception)
+        for s in (self.QID,) + expected:
+            self.assertIn(s, msg)
+        return msg
+
+    def test_normal_structure(self):
+        self.assertEqual(self.titles(musique_metadata("Ann")), ["Ann"])
+        self.assertEqual(self.titles(musique_metadata("Ann", "Paris")), ["Ann", "Paris"])
+
+    def test_multiple_subquestions(self):
+        md = musique_metadata("Moon Song", "Dee Wu", "Moon Song", "Rome", "Paris (city)")
+        steps = md["question_decomposition"]
+        steps[1]["support_paragraph"]["is_supporting"] = 1                       # 0 / 1 也接受
+        steps[3]["support_paragraph"]["is_supporting"] = False
+        steps[4]["support_paragraph"]["is_supporting"] = 0
+        self.assertEqual(self.titles(md), ["Moon Song", "Dee Wu"])   # 按子问题顺序；同一标题只算一次；为假的不取
+
+    def test_no_supporting_paragraph(self):
+        self.assertEqual(self.titles(musique_metadata("Ann", "Paris", supporting=False)), [])   # 不报错，也不补造
+
+    def test_missing_support_paragraph(self):
+        md = musique_metadata("Ann", "Paris")
+        del md["question_decomposition"][1]["support_paragraph"]
+        msg = self.refused(md, "question_decomposition[1] 缺 support_paragraph")
+        self.assertIn("paragraph_support_idx", msg)                              # 列出该子问题现有的键，便于对照
+        md["question_decomposition"][1]["support_paragraph"] = None
+        self.refused(md, "question_decomposition[1].support_paragraph 不是对象")
+
+    def test_both_structures_read_question_decomposition_only(self):
+        md = musique_metadata("Ann", "Paris")
+        md["paragraphs"] = [{"idx": 0, "title": "Blue Lake", "paragraph_text": "x", "is_supporting": True},
+                            {"idx": 1, "title": "Ann", "paragraph_text": "y", "is_supporting": False}]
+        self.assertEqual(self.titles(md), ["Ann", "Paris"])                     # paragraphs 不读
+        md["question_decomposition"] = []
+        self.refused(md, "空列表")                                                # 新结构读不到时也不退回 paragraphs
+
+    def test_old_structure_only_refused(self):
+        # 第 11 轮之前脚本读的结构（metadata.paragraphs）：执行环境的文件里没有，现在不再读
+        msg = self.refused({"answerable": True, "paragraphs": [{"title": "A", "is_supporting": True}]},
+                           "缺 question_decomposition")
+        self.assertIn('["answerable", "paragraphs"]', msg)                       # 列出 metadata 现有的键
+
+    def test_unreadable_structures_refused(self):
+        step = musique_metadata("Ann")["question_decomposition"][0]
+        sp = step["support_paragraph"]
+
+        def with_sp(**kw):
+            return {"question_decomposition": [dict(step, support_paragraph=dict(sp, **kw))]}
+
+        def without(key):
+            return {"question_decomposition": [dict(step, support_paragraph={k: v for k, v in sp.items() if k != key})]}
+
+        cases = [({}, "缺 question_decomposition"), ({"question_decomposition": None}, "不是列表"),
+                 ({"question_decomposition": {"0": step}}, "不是列表"), ({"question_decomposition": []}, "空列表"),
+                 ({"question_decomposition": [step, "Ann"]}, "question_decomposition[1] 不是对象"),
+                 ({"question_decomposition": [dict(step, support_paragraph=[sp])]}, "support_paragraph 不是对象"),
+                 (without("title"), "缺 title"), (without("is_supporting"), "缺 is_supporting"),
+                 (with_sp(title=None), "title 不是非空字符串"), (with_sp(title="  "), "title 不是非空字符串"),
+                 (with_sp(title=["Ann"]), "title 不是非空字符串"),
+                 (with_sp(is_supporting="yes"), "is_supporting 不是布尔值"),
+                 (with_sp(is_supporting=None), "is_supporting 不是布尔值"),
+                 (with_sp(is_supporting=2), "is_supporting 不是布尔值"),
+                 (with_sp(is_supporting=1.0), "is_supporting 不是布尔值")]
+        for md, what in cases:
+            with self.subTest(md=md):
+                self.refused(md, what)
+
 
 # ================================================================ 两个探针位置的交叉打分（假模型）
 class TestProbePairs(unittest.TestCase):
@@ -747,17 +862,10 @@ class TestIdsStage(CliCase):
         self.refused(["ids", "--datasets", DS], "不足 300")
 
     def write_musique(self, n):
-        ids = [f"m{i}" for i in range(n)]
-        os.makedirs(os.path.join(self.data, "musique"), exist_ok=True)
-        with open(os.path.join(self.data, "musique", "questions.jsonl"), "w", encoding="utf-8") as f:
-            for q in ids:
-                f.write(json.dumps({"id": q, "question": "What?", "golden_answers": ["x"]}) + "\n")
-        write_json(os.path.join(self.data, "qids", "musique_eval50.json"), bka.spread_sample(ids, 50))
-        write_json(os.path.join(self.data, "qids", "musique_eval150.json"), bka.spread_sample(ids, 150))
-        return ids
+        return write_musique(self.data, n)
 
     def test_musique_remaining_1302(self):
-        ids = self.write_musique(2417)
+        ids = self.write_musique(MUSIQUE_N)
         r = self.ok("ids", "--datasets", "musique")
         self.assertEqual((r["lists"][0]["n_candidates"], r["lists"][0]["n"]), (1302, 300))
         with open(os.path.join(self.data, "qids", "musique_probe300.json"), encoding="utf-8") as f:
@@ -770,6 +878,69 @@ class TestIdsStage(CliCase):
     def test_musique_wrong_size_refused(self):
         self.write_musique(2500)                 # 不是 FlashRAG 的 dev 全集：剩余题数不是 1,302
         self.refused(["ids", "--datasets", "musique"], "应为 1302")
+
+
+class TestMusiqueGoldFieldCli(CliCase):
+    """反馈 #11：MuSiQue 的 0a（含 --dry-run）在加载模型之前按 FlashRAG 版结构逐题读金标支撑标题，读不到时以
+    退出码 2 停止并写明题数、题号与字段；读到的金标经 0b 落到段落上。"""
+
+    def setUp(self):
+        super().setUp()
+        write_json(os.path.join(self.data, "demos", "musique.json"), {"demo": DEMO})
+        self.probe = musique_probe300(musique_ids())
+
+    def ms(self, name, bb=None, first=None, extra=()):
+        args = [name, "--dataset", "musique"] + (["--first", str(first)] if first else []) + list(extra)
+        return self.o(*(args + (["--backbone", bb] if bb else [])))
+
+    def test_flashrag_structure_passes_dry_run(self):
+        write_musique(self.data)
+        self.ok("ids", "--datasets", "musique")
+        self.assertEqual(self.probe[0], "dev_1000")                   # 反馈 #11 报错的题号就是清单第一题
+        r = self.ok(*self.ms("0a", QWEN, extra=["--dry-run"]))
+        self.assertEqual((r["status"], r["n_todo"], r["n_list_without_gold_titles"]), ("dry_run", 300, 0))
+        self.assertEqual(self.n_load, 0)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_no_supporting_paragraph_counted_not_refused(self):
+        no_gold = ("What?", ["x"], musique_metadata("A", "B", supporting=False))
+        write_musique(self.data, rows={self.probe[3]: no_gold, self.probe[299]: no_gold})
+        self.ok("ids", "--datasets", "musique")
+        r = self.ok(*self.ms("0a", QWEN, extra=["--dry-run"]))
+        self.assertEqual((r["status"], r["n_list_without_gold_titles"]), ("dry_run", 2))
+
+    def test_unreadable_refused_before_model_load(self):
+        old = {"answerable": True,
+               "paragraphs": [{"idx": 0, "title": "Ann", "paragraph_text": "x", "is_supporting": True}]}
+        broken = musique_metadata("Ann", "Paris")
+        del broken["question_decomposition"][1]["support_paragraph"]
+        write_musique(self.data, rows={self.probe[0]: ("What?", ["x"], old), self.probe[7]: ("What?", ["x"], broken)})
+        self.ok("ids", "--datasets", "musique")                       # ids 不读 metadata
+        for extra in (["--dry-run"], []):
+            with self.subTest(extra=extra):
+                out, _ = self.refused(self.ms("0a", QWEN, extra=extra), "2 题读不到金标支撑标题", self.probe[0],
+                                      self.probe[7], "缺 question_decomposition")
+                self.assertEqual(json.loads(out)["status"], "error")
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_gold_flags_through_0b(self):
+        # 清单前 3 题换成 2Wiki 全流程里的三道题，金标支撑标题只写在 question_decomposition 里（每题 1–2 个子问题）；
+        # QA 另带旧式 paragraphs，把 Blue Lake（p13）标成支撑段落：不读它，所以 p13 不是金标
+        md_a = musique_metadata(*GOLD[QA][1])
+        md_a["paragraphs"] = [{"idx": 0, "title": "Blue Lake", "paragraph_text": "x", "is_supporting": True}]
+        rows = {self.probe[0]: (QTEXT[QA], GOLD[QA][0], md_a),
+                self.probe[1]: (QTEXT[QB], GOLD[QB][0], musique_metadata(*GOLD[QB][1])),
+                self.probe[2]: (QTEXT[QC], GOLD[QC][0], musique_metadata(*GOLD[QC][1]))}
+        write_musique(self.data, rows=rows)
+        self.ok("ids", "--datasets", "musique")
+        for bb in (LLAMA, QWEN):
+            self.ok(*self.ms("0a", bb, first=3))
+        summ = self.ok(*self.ms("0b", first=3))
+        self.assertFalse(summ["stop"], summ["stop_reasons"])
+        self.assertEqual(summ["n_questions_without_gold_titles"], 0)
+        b = read_lines(self.path("0b", "musique", "jsonl"))
+        self.assertIn("p13", {r["pid"] for r in b})
+        self.assertEqual({r["pid"] for r in b if r["gold"]}, {"p1", "p3", "p4"})       # 与 2Wiki 全流程相同
 
 
 class TestPremiseFullRun(CliCase):

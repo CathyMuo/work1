@@ -29,8 +29,8 @@
 退出码：0 正常（含遇到停止文件后停下）；1 运行中出错（已写的结果保留，报错写入 *.failed.json）；
 2 参数或输入有误（在加载模型之前退出，标准输出为 {"status": "error", ...}）；3 0b 的停止检查不通过。
 --dry-run：不加载模型、不检索、不写任何文件。0a、0c 只检查输入（环境变量、题集、清单与其构造、示例、上游文件）
-并打印摘要（0a 另逐题读一遍金标支撑标题，字段读不到即报错，免得 0a 占卡之后才在 0b 发现）；0b、0d 照常计算
-并打印，只是不写文件；ids 只核对、不写清单。
+并打印摘要（0a 另逐题读一遍金标支撑标题，有题读不到即报错并写明题数与题号，免得 0a 占卡之后才在 0b 发现）；
+0b、0d 照常计算并打印，只是不写文件；ids 只核对、不写清单。
 门槛比较留 1e-9 的浮点容差（只消除浮点误差，不改变门槛）。
 """
 from __future__ import annotations
@@ -245,25 +245,63 @@ def answers_of(value) -> List[str]:
     return [str(value)]
 
 
+def _keys(d: dict) -> str:
+    """报错时列出对象现有的键（只有字段名，不含内容），便于执行环境对照实际结构。"""
+    return json.dumps(sorted(str(k) for k in d)[:20], ensure_ascii=False)
+
+
+def musique_support_titles(md: dict, qid: str) -> List[str]:
+    """MuSiQue（FlashRAG 版，反馈 #11 第五节）的金标支撑标题：按子问题顺序遍历
+    metadata.question_decomposition[*].support_paragraph，取 is_supporting 为真的段落的 title。只读这条路径：
+    metadata 里另有 paragraphs 也不读，这条路径读不到时也不退回 paragraphs。
+    结构读不到（缺字段、列表为空、类型不符）时报错，写明题号与字段，不跳过、不补造；每个 support_paragraph
+    都要有非空字符串 title 与布尔值 is_supporting（也接受 0 / 1）。结构完整而没有 is_supporting 为真的段落时
+    返回空列表（该题没有金标标题，计入 n_list_without_gold_titles）。"""
+    where = f"题 {qid} 的 metadata.question_decomposition"
+    if "question_decomposition" not in md:
+        raise InputError(f"题 {qid} 的 metadata 缺 question_decomposition（MuSiQue 的金标支撑标题读 "
+                         f"metadata.question_decomposition[*].support_paragraph，10.2 (d) 0b 第 6 条；"
+                         f"metadata 现有的键：{_keys(md)}）：停止并报告")
+    steps = md["question_decomposition"]
+    if not isinstance(steps, list):
+        raise InputError(f"{where} 不是列表（{type(steps).__name__}）：停止并报告")
+    if not steps:
+        raise InputError(f"{where} 是空列表：停止并报告")
+    out: List[str] = []
+    for i, step in enumerate(steps):
+        w = f"{where}[{i}]"
+        if not isinstance(step, dict):
+            raise InputError(f"{w} 不是对象（{type(step).__name__}）：停止并报告")
+        if "support_paragraph" not in step:
+            raise InputError(f"{w} 缺 support_paragraph（现有的键：{_keys(step)}）：停止并报告")
+        sp = step["support_paragraph"]
+        w += ".support_paragraph"
+        if not isinstance(sp, dict):
+            raise InputError(f"{w} 不是对象（{type(sp).__name__}）：停止并报告")
+        for k in ("title", "is_supporting"):
+            if k not in sp:
+                raise InputError(f"{w} 缺 {k}（现有的键：{_keys(sp)}）：停止并报告")
+        title, v = sp["title"], sp["is_supporting"]
+        if not isinstance(title, str) or not title.strip():
+            raise InputError(f"{w}.title 不是非空字符串（{title!r:.40}）：停止并报告")
+        if not (isinstance(v, bool) or (isinstance(v, int) and v in (0, 1))):
+            raise InputError(f"{w}.is_supporting 不是布尔值（{v!r:.40}）：停止并报告")
+        if v:
+            out.append(title)
+    return out
+
+
 def gold_titles_of(row: dict, ds: str, qid: str) -> List[str]:
     """金标支撑标题（10.2 (d) 0b 第 6 条）：2Wiki、HotpotQA 取 metadata.supporting_facts 里的标题（列式
-    {"title": [...], ...} 或 [[标题, 句号], ...] 两种形状）；MuSiQue 取 metadata.paragraphs 里 is_supporting
-    为真的段落的 title。字段读不到或形状不认识时报错（停止并报告，不猜）。"""
+    {"title": [...], ...} 或 [[标题, 句号], ...] 两种形状）；MuSiQue 取 metadata.question_decomposition[*]
+    .support_paragraph 里 is_supporting 为真的段落的 title（见 musique_support_titles）。字段读不到或形状不认识
+    时报错（停止并报告，不猜）。同一标题只留一个，保持首次出现的顺序。"""
     md = row.get("metadata")
     if not isinstance(md, dict):
         raise InputError(f"题 {qid} 没有 metadata 字段，读不到金标支撑标题（10.2 (d) 0b 第 6 条）：停止并报告")
     out: List[str] = []
     if ds == "musique":
-        paras = md.get("paragraphs")
-        if not isinstance(paras, list) or not all(isinstance(p, dict) and "title" in p and "is_supporting" in p
-                                                  for p in paras):
-            raise InputError(f"题 {qid} 的 metadata.paragraphs 读不到 title 与 is_supporting：停止并报告")
-        for p in paras:
-            v = p["is_supporting"]
-            if not isinstance(v, (bool, int)):
-                raise InputError(f"题 {qid} 的 is_supporting 不是布尔值（{v!r}）：停止并报告")
-            if v is True or (not isinstance(v, bool) and v == 1):
-                out.append(str(p["title"]))
+        out = musique_support_titles(md, qid)
     else:
         sf = md.get("supporting_facts")
         if isinstance(sf, dict) and isinstance(sf.get("title"), list):
@@ -273,6 +311,25 @@ def gold_titles_of(row: dict, ds: str, qid: str) -> List[str]:
         else:
             raise InputError(f"题 {qid} 的 metadata.supporting_facts 读不到标题：停止并报告")
     return list(dict.fromkeys(out))
+
+
+def count_without_gold_titles(by_id: Dict[str, dict], qids: Sequence[str], ds: str) -> int:
+    """0a 运行前逐题读金标支撑标题，返回读到空列表的题数。有题读不到时把清单读完再报错，写明读不到的题数、
+    前几个题号与第一题的原因（一次回传就能看出是个别题还是整个文件的结构不对）。"""
+    bad: List[str] = []
+    first = ""
+    n_empty = 0
+    for q in qids:
+        try:
+            if not gold_titles_of(by_id[q], ds, q):
+                n_empty += 1
+        except InputError as e:
+            bad.append(q)
+            first = first or str(e)
+    if bad:
+        raise InputError(f"清单中 {len(bad)} 题读不到金标支撑标题（10.2 (d) 0b 第 6 条），前 {SHOW} 个：{_show(bad)}；"
+                         f"第一题：{first}")
+    return n_empty
 
 
 def check_demo(path: str) -> str:
@@ -961,7 +1018,7 @@ def stage_0a(args) -> int:
     ds, bb = args.dataset, args.backbone
     shard = parse_shard(args.shard)
     _, by_id, qids = _common_inputs(args, ds)
-    n_no_gold = sum(1 for q in qids if not gold_titles_of(by_id[q], ds, q))   # 字段读不到时在占卡之前就报错
+    n_no_gold = count_without_gold_titles(by_id, qids, ds)     # 字段读不到时在占卡之前就报错
     demo = check_demo(demo_path(args, ds))
     mdir = model_dir_checked()
     index_url = get_env(ENV_INDEX_URL)

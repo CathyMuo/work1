@@ -112,7 +112,7 @@ python scripts/check_env.py
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 ```
-预期：全部通过（当前 179 项）。
+预期：全部通过（当前 190 项）。
 
 ### 第 3 步：V0（已完成，不重跑）
 
@@ -174,7 +174,7 @@ python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/
 ### 7.2 开工前检查
 
 1. `git pull` 到最新 `main`（至少包含提交 `e9e6a92` 与 `051600c`）。
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 179 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 190 项）。
 3. `requirements.txt` 中 `sentencepiece`、`protobuf` 已安装。
 4. 三个模型目录都能通过加载验证（第 3 节）。
 5. 检索接口 `localhost:9200` 正常返回结果（单条查询，约 75 毫秒）。
@@ -274,7 +274,7 @@ MuSiQue 示例（`steprag/examples/musique_examples.json`）的推理过程末�
 #### (a) 开工前检查（任一项不通过即停止并报告）
 
 1. `git pull` 到最新 `main`，至少包含提交 `6bdb56b`（修正 MuSiQue 示例）与新增第 10 节的提交。（本节旧版写的 `3e27eeb` 早于示例修正，不够新。）
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 179 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 190 项）。
 3. **重新生成 MuSiQue 的示例文件。** 运行时读的是 `$STEPRAG_DATA_DIR/demos/musique.json`，不是仓库里的 `steprag/examples/musique_examples.json`；第一轮用的那份是旧示例。先备份旧文件，再由仓库中修正后的示例重新生成，最后核对：
 
 ```bash
@@ -465,7 +465,9 @@ python scripts/bka_probe.py ids              # 三个数据集；加 --dry-run �
 
 4. 替身名 z：候选为同一数据集、两个骨干全部池子里其他段落的主语实体，要求与 e 同类别、词数相同、不等于 e、不含数字，并且不出现在本题的问题、两个骨干的草稿、两个骨干池子的任何一段里（不区分大小写的子串匹配）。候选去重后按字符串排序，取下标 `int(hashlib.sha256(f"{dataset}\t{qid}\t{pid}".encode("utf-8")).hexdigest(), 16) % len(候选)`。没有候选时，把词数放宽到相差 1 以内再找一次；仍没有，记为 `no_standin`，不进入统计。同一（题, 段）在两个骨干下用同一个替身名。
 5. 仿冒段落 c̃：在段落全文（含第一行标题）中，把 e 的每一次出现（区分大小写；整词，即前后都不是字母或数字）换成 z。person 类且 e 至少两个词时，另把 e 的最后一个词（姓，至少 3 个字母）的整词出现换成 z 的最后一个词。记下第一行以外的替换次数 `n_replaced`。关系、日期、宾语一字不动。
-6. 金标：t 经 `normalize_answer` 后等于某个金标支撑标题（同样规范化）的段落为金标段落。金标支撑标题取 FlashRAG dev 文件的 `metadata`：2Wiki、HotpotQA 取 `supporting_facts` 里的标题，MuSiQue 取 `paragraphs` 里 `is_supporting` 为真的段落的标题。字段名以执行环境的文件为准；读不到时停止并报告，不要猜。
+6. 金标：t 经 `normalize_answer` 后等于某个金标支撑标题（同样规范化）的段落为金标段落。金标支撑标题取 FlashRAG dev 文件的 `metadata`：2Wiki、HotpotQA 取 `supporting_facts` 里的标题；MuSiQue 按子问题顺序遍历 `metadata.question_decomposition[*].support_paragraph`，取 `is_supporting` 为真的段落的 `title`（同一标题只算一次；`metadata` 里另有 `paragraphs` 也不读）。字段名以执行环境的文件为准；读不到时停止并报告，不要猜。
+   - MuSiQue 读不到的情形（以退出码 2 停止，报错写明题号与字段，不跳过、不补造）：缺 `question_decomposition`，或它不是列表、是空列表；某个子问题不是对象或缺 `support_paragraph`；`support_paragraph` 不是对象，或缺 `title`、`is_supporting`；`title` 不是非空字符串；`is_supporting` 不是布尔值（也接受 0、1）。结构完整、只是没有 `is_supporting` 为真的段落时，该题没有金标标题，不报错，计入 0a 的 `n_list_without_gold_titles` 与 0b 的 `n_questions_without_gold_titles`。
+   - 改动（反馈 #11 之后）：本条原写“MuSiQue 取 `paragraphs` 里 `is_supporting` 为真的段落的标题”。执行环境的 FlashRAG 版 MuSiQue 没有 `metadata.paragraphs`，支撑段落在各子问题的 `support_paragraph` 里，0a 的 dry-run 因此在 `dev_1000` 以退出码 2 停止（反馈 #11 第五节）。现只改 MuSiQue 的读取路径；金标的判定（标题规范化后相等）与 2Wiki、HotpotQA 的读取都不变。上述字段结构依据反馈 #11 的描述，执行环境先用 `0a --dry-run` 确认 MuSiQue 通过，并在回传中写明 `n_list_without_gold_titles`（预期为 0），再做冒烟。
 7. 重叠：e 的规范化词（`normalize_answer` 后按空格切分，去掉 of、in、on、at、to、for、by、and、or、from、with、de、la、le、les、el、del、da、di、du、der、die、das、von、van、y）与问题、各金标支撑标题（去掉括号部分）、各金标答案的规范化词有交集时，记 `overlap = true`。非金标段落分两组：`overlap = false` 为无关段落（零假设的检验对象），`overlap = true` 为易混淆段落。
 8. 实现细则（以 `scripts/bka_probe.py` 为准）：0b 对两个骨干池子的并集逐个（题, 段）做一次，同一段在两个骨干下的记录相同。替身名的候选取本数据集、两个骨干全部池子里能解析出主语实体的段落的实体；候选的类别取它作为主语的那一段的类别（同一实体可以出现在几类里）。“不等于 e、不含数字、不在本题文字里”三条对每个候选逐个检查。替换在全文中一次扫描完成，不会把刚换进去的文字再换一遍。词数放宽后才选中的，记 `standin_relaxed = true`。
 
@@ -520,8 +522,8 @@ python scripts/bka_probe.py 0d --backbones Qwen3-8B $O > runs/bka_smoke/0d.stdou
 
 #### (g) 入口脚本与资源
 
-- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 179 项。
-- 参数错误、缺失输入（环境变量、题集、清单与其构造、示例文件、上游阶段的结果）时，脚本在加载模型之前以退出码 2 报错。0a 运行前（含 `--dry-run`）逐题读一遍金标支撑标题（(d) 0b 第 6 条），字段读不到即报错，不必等 0a 占卡之后才在 0b 发现。`--dry-run` 不加载模型、不检索、不写文件，只检查并打印摘要，正式运行前每一步都可以先 dry-run。0a、0c 检查示例文件每条示例恰好一个答案标记（MuSiQue 若仍是旧示例，即 16 个标记，报错，先做第 9.2 节 (a) 第 3 条）。0c 要求 `STEPRAG_MODEL_DIR` 的目录名与该骨干 0a 记录的 `model` 相同。已有的结果文件不覆盖（续跑加 `--resume`）。
+- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 190 项。
+- 参数错误、缺失输入（环境变量、题集、清单与其构造、示例文件、上游阶段的结果）时，脚本在加载模型之前以退出码 2 报错。0a 运行前（含 `--dry-run`）逐题读一遍金标支撑标题（(d) 0b 第 6 条），有题读不到即报错（读完整个清单再报，写明读不到的题数、前 5 个题号与第一题缺的字段），不必等 0a 占卡之后才在 0b 发现。`--dry-run` 不加载模型、不检索、不写文件，只检查并打印摘要，正式运行前每一步都可以先 dry-run。0a、0c 检查示例文件每条示例恰好一个答案标记（MuSiQue 若仍是旧示例，即 16 个标记，报错，先做第 9.2 节 (a) 第 3 条）。0c 要求 `STEPRAG_MODEL_DIR` 的目录名与该骨干 0a 记录的 `model` 相同。已有的结果文件不覆盖（续跑加 `--resume`）。
 - 顺序：`ids` →（每个数据集、每个骨干）0a →（每个数据集，两个骨干的 0a 都完成后）0b →（每个数据集、每个骨干）0c → 0d。完整运行的命令：
 
 ```bash
