@@ -58,6 +58,16 @@ scripts/
   v0_coverage.py    V0 池子覆盖模拟（零 GPU、只读检索、只用标准库、单文件）
   smoke.py          冒烟（单卡）：成本与试写流程检查
   run_steprag.py    主实验（单卡）；--drafts-only 只生成草稿
+  bka_probe.py      D-1 第 0 步：绑定仿冒探针（EXPERIMENT_GUIDE_FACTORY.md 第 10.2 节）
+  k1_t0.py          K1 第 0 阶段 T0：读已有 0a 池子，链规则的可得率与上界（零 GPU，第 11.3 节）
+  tax_probe.py      K1 第 0 阶段 J1：税探针（ids / prep / run / stats，第 11.4 节）
+k1probe/            K1 第 0 阶段的检验代码（只推理，不改 steprag/ 的冻结规则）
+  chains.py         页面、锚点、连边、链枚举、先验与选链
+  batchgen.py       成批生成（每行与 generate_plain 的停止与收尾规则相同）与按行种子的温度采样
+  voting.py         出处门与加权计票
+  bm25local.py      小集合上的 BM25 名次
+  stats.py          税、收回比例、分层配对自助法与判据
+  data.py           题号清单的构造与哈希、金标段落
 tests/              单元测试（只用 CPU、只用标准库）
 EXPERIMENT_GUIDE.md 实验步骤指南
 ```
