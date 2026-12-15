@@ -21,7 +21,7 @@ PATTERNS = {
 
 def iter_files():
     for d, dirs, files in os.walk(ROOT):
-        dirs[:] = [x for x in dirs if x not in (".git", "__pycache__")]
+        dirs[:] = [x for x in dirs if x not in (".git", "__pycache__", "runs", "tmp")]  # runs/ 与 tmp/ 为本地数据与工作区，不入库（.gitignore）
         for name in files:
             path = os.path.join(d, name)
             if os.path.abspath(path) == SELF:
