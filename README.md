@@ -61,6 +61,9 @@ scripts/
   bka_probe.py      D-1 第 0 步：绑定仿冒探针（EXPERIMENT_GUIDE_FACTORY.md 第 10.2 节）
   k1_t0.py          K1 第 0 阶段 T0：读已有 0a 池子，链规则的可得率与上界（零 GPU，第 11.3 节）
   tax_probe.py      K1 第 0 阶段 J1：税探针（ids / prep / run / stats，第 11.4 节）
+  bm25_shim.py      BM25 的 ES 兼容接口（pyserini 的 Lucene 索引，第 4 节）
+  n2_probe.py       N2 的 D0 / D1 / D2：失分复诊、检索层检验、四卡读取与判定（diag / cover / run / stats，第 12 节）
+  e5_dense.py       E5（e5-base-v2）精确内积索引与检索服务（selftest / build / merge / verify / serve，第 12.3 节）
 k1probe/            K1 第 0 阶段的检验代码（只推理，不改 steprag/ 的冻结规则）
   chains.py         页面、锚点、连边、链枚举、先验与选链
   batchgen.py       成批生成（每行与 generate_plain 的停止与收尾规则相同）与按行种子的温度采样
@@ -68,7 +71,13 @@ k1probe/            K1 第 0 阶段的检验代码（只推理，不改 steprag/
   bm25local.py      小集合上的 BM25 名次
   stats.py          税、收回比例、分层配对自助法与判据
   data.py           题号清单的构造与哈希、金标段落
-tests/              单元测试（只用 CPU、只用标准库）
+n2probe/            N2（BM25 换成 E5）的检验代码（只推理，不改 steprag/ 的冻结规则）
+  corpus.py         wiki-18 语料的逐行读取（行号、字节位置、段号与正文）
+  cover.py          金标页判定、覆盖、有钥与 D0 的失分分类、D0 的门槛
+  stats.py          按题聚类、按数据集分层的自助法；D1、D2 的判据
+  arms.py           D1、D2 的上下文（P0、C8、C）与臂（RS 的种子、Oracle 段落）
+  dense.py          E5 配方、分片、fp16 向量文件、精确内积检索（纯 Python 参考与 torch 实现）、接口格式、建索引主循环
+tests/              单元测试（只用 CPU；只用标准库，装了 torch、faiss 时另跑三项对照）
 EXPERIMENT_GUIDE.md 实验步骤指南
 ```
 
@@ -78,6 +87,8 @@ EXPERIMENT_GUIDE.md 实验步骤指南
 - 其余步骤（环境检查 → 单元测试 → V0 → 冒烟 → 主实验）见 [EXPERIMENT_GUIDE.md](EXPERIMENT_GUIDE.md)。
 - 模型、数据与检索服务一律通过环境变量指定，默认值为空，缺失时报错退出：
   `STEPRAG_MODEL_DIR`（本地模型目录）、`STEPRAG_DATA_DIR`（题集与示例文件目录）、`STEPRAG_INDEX_URL`（检索服务的索引地址）。
+  N2（指南第 12 节）另用 `STEPRAG_CORPUS_DIR`（语料目录）、`STEPRAG_E5_DIR`（E5 模型目录）、`STEPRAG_E5_INDEX`（E5 向量目录）、
+  `STEPRAG_E5_URL`（E5 检索服务的索引地址）。
 
 ## 现状
 

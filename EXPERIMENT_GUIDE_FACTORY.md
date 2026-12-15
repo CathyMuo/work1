@@ -112,7 +112,7 @@ python scripts/check_env.py
 ```bash
 python -m unittest discover -s tests -p "test_*.py"
 ```
-预期：全部通过（当前 264 项）。
+预期：全部通过（当前 318 项）。
 
 ### 第 3 步：V0（已完成，不重跑）
 
@@ -174,7 +174,7 @@ python scripts/run_steprag.py --dataset musique --k 20 --ids "$STEPRAG_DATA_DIR/
 ### 7.2 开工前检查
 
 1. `git pull` 到最新 `main`（至少包含提交 `e9e6a92` 与 `051600c`）。
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 264 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 318 项）。
 3. `requirements.txt` 中 `sentencepiece`、`protobuf` 已安装。
 4. 三个模型目录都能通过加载验证（第 3 节）。
 5. 检索接口 `localhost:9200` 正常返回结果（单条查询，约 75 毫秒）。
@@ -274,7 +274,7 @@ MuSiQue 示例（`steprag/examples/musique_examples.json`）的推理过程末�
 #### (a) 开工前检查（任一项不通过即停止并报告）
 
 1. `git pull` 到最新 `main`，至少包含提交 `6bdb56b`（修正 MuSiQue 示例）与新增第 10 节的提交。（本节旧版写的 `3e27eeb` 早于示例修正，不够新。）
-2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 264 项）。
+2. `python -m unittest discover -s tests -p "test_*.py"` 全部通过（当前 318 项）。
 3. **重新生成 MuSiQue 的示例文件。** 运行时读的是 `$STEPRAG_DATA_DIR/demos/musique.json`，不是仓库里的 `steprag/examples/musique_examples.json`；第一轮用的那份是旧示例。先备份旧文件，再由仓库中修正后的示例重新生成，最后核对：
 
 ```bash
@@ -523,7 +523,7 @@ python scripts/bka_probe.py 0d --backbones Qwen3-8B $O > runs/bka_smoke/0d.stdou
 
 #### (g) 入口脚本与资源
 
-- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 264 项。
+- 入口脚本 `scripts/bka_probe.py`，五个子命令：`ids`（CPU）、`0a`（GPU）、`0b`（CPU）、`0c`（GPU）、`0d`（CPU），说明见脚本文首。执行 agent 不要自行修改或另写。单元测试 `tests/test_bka_probe.py` 在 CPU 上用假模型与假检索覆盖本脚本；全套单元测试当前 318 项。
 - 参数错误、缺失输入（环境变量、题集、清单与其构造、示例文件、上游阶段的结果）时，脚本在加载模型之前以退出码 2 报错。0a 运行前（含 `--dry-run`）逐题读一遍金标支撑标题（(d) 0b 第 6 条），有题读不到即报错（读完整个清单再报，写明读不到的题数、前 5 个题号与第一题缺的字段），不必等 0a 占卡之后才在 0b 发现。`--dry-run` 不加载模型、不检索、不写文件，只检查并打印摘要，正式运行前每一步都可以先 dry-run。0a、0c 检查示例文件每条示例恰好一个答案标记（MuSiQue 若仍是旧示例，即 16 个标记，报错，先做第 9.2 节 (a) 第 3 条）。0c 要求 `STEPRAG_MODEL_DIR` 的目录名与该骨干 0a 记录的 `model` 相同。已有的结果文件不覆盖（续跑加 `--resume`）。
 - 顺序：`ids` →（每个数据集、每个骨干）0a →（每个数据集，两个骨干的 0a 都完成后）0b →（每个数据集、每个骨干）0c → 0d。完整运行的命令：
 
@@ -584,7 +584,7 @@ python scripts/bka_probe.py 0d > runs/bka/0d.stdout.json                        
 
 ```bash
 python scripts/check_env.py
-python -m unittest discover -s tests -p "test_*.py"     # 预期：全部通过（当前 264 项）
+python -m unittest discover -s tests -p "test_*.py"     # 预期：全部通过（当前 318 项）
 ```
 
 - J1 正式运行前，暂停保活训练，或确认每卡空闲显存 ≥ 70 GiB（每卡 2 个进程）。
@@ -734,3 +734,262 @@ python scripts/tax_probe.py stats                                  # 写 runs/j1
 - 冒烟与正式运行的 `prep.<数据集>.summary.json`、`j1.summary.json`、6 个 `j1.*.numeric.jsonl`、每个 run 的 `*.out.json` 与标准错误日志末 50 行。
 - `nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 10 > gpu_mem.j1.csv` 的每卡最大值、实际每卡进程数与墙钟；faiss、vllm 的版本号。
 - **不回传** `prep.*.jsonl` 与 `run.*.jsonl`（含段落正文与生成文字），也不回传题集原文、语料或模型权重。
+
+## 12. N2：BM25 换成 E5 稠密检索（D0、D1、D2；W1-1216-02；判据运行前写死，执行 agent 照此执行）
+
+### 12.0 与前面各节的关系、顺序与授权
+
+- 本节检验 N2：语料（wiki-18）与读取器（8B，冻结的提示与贪心解码）都不变，只把检索器从 BM25 换成 E5，看能不能打开新的可择页空间。只推理，不训练。第 11.1 节说“E5 与 FAISS 留给 N2”，本节就是 N2；第 11.6 节里的 N1（失分复诊）即本节的 D0。
+- 沿用：第 4 节的语料与标题规则；第 10.2 节的 probe300 清单与 0a 记录（`runs/bka/0a.*.jsonl`，**不得删除或改动**）；第 11.3 节 T0 的输出（`runs/k1t0/`）。
+- 顺序：12.1 环境与数据 → 12.2 D0（CPU）→ 12.3 E5 索引与检索服务（四卡）→ 12.4 D1（CPU，要两个检索服务）→ 12.5 D2（四卡）→ 12.7 回传。上一步不通过就停在那里（12.6）。
+- **授权**：12.1 与 12.2 只用 CPU，现在就可以运行。12.3、12.4、12.5 的代码已就绪（`--dry-run` 现在就能用来核对输入），但**正式运行要等 A 下令、四卡可用时才启动**。
+- 代码里另有门控（不带 `--dry-run` 时生效，`--first` 冒烟也一样）：`e5_dense.py build` 要求 `runs/n2/d0.summary.json` 判定 D0 通过；`e5_dense.py serve` 要求 verify 通过；`n2_probe.py cover` 要求 D0 通过；`n2_probe.py run` 要求 `runs/n2/d1.summary.json` 判定 D1 通过。不通过时以退出码 2 停下。
+- 本节的判据与规则写死在代码里（`n2probe/`、`scripts/n2_probe.py`、`scripts/e5_dense.py`），不得事后修改。每一步只完整运行一次；结果文件已存在时脚本拒绝覆盖（退出码 2），不得看了结果再改判据、题集或规则后重跑。
+- 退出码（各脚本相同）：0 正常（判定为 fail 也是 0；遇到停止文件后停下也是 0）；1 运行中出错（已写的结果保留，报错写入 `*.failed.json`）；2 参数或输入有误（在加载模型之前退出，标准输出为 `{"status": "error", ...}`）；3 实现检查或核对不通过（汇总照写，判定记 `implementation_check_failed`；不算否定，停下回报）。
+- 汇总都是纯 ASCII 的 JSON，同时打印到标准输出；`*.numeric.jsonl` 每个题次一行，只有题号、类别与数值，不含正文、标题或答案。每一步的汇总都记下 probe300 三份清单的 SHA-256（`probe300_sha256`；A 记入 DECISION_LOG）。
+
+### 12.1 环境、数据与模型
+
+- 环境变量：沿用 `STEPRAG_DATA_DIR`、`STEPRAG_MODEL_DIR`（每次指向一个骨干的目录）、`STEPRAG_INDEX_URL`（第 4 节的 BM25 接口，取第 10.2 节 0a 所用的值）、`STEPRAG_CORPUS_DIR`（wiki-18 的 JsonCollection 目录，21,015,324 段）、`STEPRAG_BM25_INDEX`（shim 用）。本节新增：
+  - `STEPRAG_E5_DIR`：e5-base-v2 的模型目录（直接含 `config.json`、分词器与权重）。**型号固定为 e5-base-v2**（与厂内 Search-R1 检索服务一致）；目录名不含 `e5-base-v2` 时脚本以退出码 2 停下，回报 A，**不要自行换型号**。模型若在 HuggingFace 缓存的 `snapshots/<哈希>` 目录里，建一个名为 `e5-base-v2` 的符号链接指向该目录，再把 `STEPRAG_E5_DIR` 设为这个链接。
+  - `STEPRAG_E5_INDEX`：E5 向量目录。放在**本地盘**，空闲至少 40 GB（向量 21,015,324 × 768 × 2 字节 ≈ 32.3 GB，另有位置表与段号表约 0.4 GB）。
+  - `STEPRAG_E5_URL`：E5 检索服务的索引地址（12.3 (e) 启动后设置），形式与 `STEPRAG_INDEX_URL` 相同。
+- 数据：`$STEPRAG_DATA_DIR/<数据集>/questions.jsonl`（dev）、`qids/<数据集>_probe300.json`（第 10.2 节）、`qids/musique_eval50.json`、`qids/musique_eval150.json`、`demos/<数据集>.json`；`runs/bka/0a.*.jsonl`；`runs/k1t0/t0.summary.json` 与 6 个 `t0.*.numeric.jsonl`（D0 逐格对数用）。
+- 题集写死：D0、D1、D2 都用第 10.2 节 (b) 的 probe300（dev），三个数据集各 300 题、两个骨干，共 1,800 个题次，其中非路由 1,678 个，与 0a、T0 逐题相同；不新划分。k1probe300、k1tune100、k1screen500、k1confirm 本节都不用（k1confirm 确认之前不得用于任何运行）。
+- train 不复制，只做一件事（CPU，几分钟）：对三份 train.jsonl 各跑一次 SHA-256、字节数、行数（下面的命令从标准输入读，会跟随符号链接，输出里没有路径）。回传数据集名与三个数值，**不回传路径**；A 记入 DECISION_LOG。
+
+```bash
+for ds in 2wikimultihopqa hotpotqa musique; do
+  f="$STEPRAG_DATA_DIR/$ds/train.jsonl"
+  echo "$ds $(sha256sum < "$f" | cut -d' ' -f1) $(wc -c < "$f") $(wc -l < "$f")"
+done
+```
+
+- 检查命令（任何一步失败即停）：
+
+```bash
+python scripts/check_env.py
+python -m unittest discover -s tests -p "test_*.py"     # 预期：全部通过（当前 318 项；没有 torch 时跳过 2 项，没有 faiss 时跳过 1 项）
+```
+
+- 模型：读取器 Llama-3.1-8B-Instruct、Qwen3-8B（与第 10.2 节相同的目录；D2 要求目录名与 0a 记录的 `model` 相同）；E5 只用 e5-base-v2。
+- FAISS：**不用 FAISS 进程**。faiss 装在 retriever 环境里，steprag 环境没有；本节用 torch 在四卡上分片做精确内积（12.3），并在 12.3 (b) 用 faiss 的 IndexFlatIP 做一次小规模对照。
+
+### 12.2 D0：零 GPU 的失分复诊（`n2_probe.py diag`，CPU）
+
+**(a) 输入**：0a 的 12 个分片（每个题次有问题、草稿、草稿查询、P0 与池 C = P0 ∪ BM25(草稿查询) 前 20 的段号与正文、草稿的 GPU 秒数）；dev 题集的金标答案与金标支撑标题（与 bka_probe、T0 同一读法）；probe300 清单（逐题核对构造）；`$STEPRAG_CORPUS_DIR`（扫描一遍，只取每段第一行的标题）；T0 的汇总。
+
+**(b) 规则**（`n2probe/cover.py`）：
+1. 金标页：段落第一行按第 10.2 节 (d) 0b 第 1 条取标题，规范化后与某个金标支撑标题（同样规范化，去重）相同；同一标题的各段算同一页。与 T0 同一判定。
+2. 金标页在不在语料里：语料中有没有第一行标题规范化后与它相同的段。
+3. 有钥：金标页的实体（标题去掉结尾的括号部分；不足 2 个字符时视为无钥）规范化后，作为整词序列出现在规范化后的问题里（问题有钥），或不在问题里、只出现在 0a 的草稿查询里（草稿有钥）。
+4. 草稿对错：0a 草稿的 strict_line EM；包含式另报。
+
+**(c) 类别**（只分草稿答错的非路由题次，按顺序取第一个符合的）：
+
+| 类别 | 条件 |
+|---|---|
+| L0 语料缺页 | 至少一个金标页不在语料里 |
+| L2 在场读错 | 金标页全在 P0 |
+| L1_pool 已在池 | 金标页全在语料，不全在 P0，但全在池 |
+| L1_key 池外有钥 | 金标页不全在池，池外的金标页都有钥 |
+| L1_nokey 池外无钥 | 池外至少有一个金标页无钥 |
+
+另记：routed（路由题）、correct（草稿答对）、no_gold（草稿答错但没有金标标题）。
+
+**(d) 判据（写死）**：M = (L1_key + L1_nokey 的题次数) ÷ 全部题次（路由题计入分母，与 T0 的 U 同一口径）。**M ≥ 10.0 个百分点：D0 通过**（含 10.0），可以建 E5 索引、进入 D1；否则 N2 被否定（12.6）。只在完整运行（三个数据集、两个骨干、每格 300 题、未用 `--first`）时给出判定，否则记 `not_evaluated`。
+
+**(e) 实现检查**（不通过即以退出码 3 停下，不算否定）：
+- 语料总段数必须是 21,015,324（`corpus.n_lines`）。
+- 池中的金标页必须都在语料里（`n_pool_gold_not_in_corpus` = 0；金标页判定与语料扫描同一规则的自检）。
+- 与 T0 逐格对数：非路由题次、池中至少一个金标页、金标页全在池、草稿答错这四个计数，每格都要与 `t0.summary.json` 完全相同（`t0_crosscheck.status` = `match`）。T0 的汇总不在时记 `absent`，照常判定，回传时注明；T0 有 overflow 题次或用了不同的 `--first` 时记 `not_comparable`（照常判定，注明）。逐题对数（T0 的 numeric 文件在时）只报告。
+- 0a 必须齐全、probe300 清单必须与构造一致：不满足时以退出码 2 停下。
+
+**(f) 只报告**：各类别占草稿答错题次的比例（按数据集、骨干分列）；金标标题在语料中的比例（按标题、按题各一次，`corpus_share_only_report`）；有钥的分布（问题有钥、只有草稿有钥）；实体题的答案在 P0、池中的比例；0a 草稿的 GPU 秒（按骨干的均值与中位数，用来校准 D2 的卡时）。
+
+**(g) 命令**：
+
+```bash
+python scripts/n2_probe.py diag --dry-run      # 只核对输入并打印摘要：不扫语料、不写文件
+python scripts/n2_probe.py diag > runs/n2.d0.out.json 2> runs/n2.d0.stderr.log   # 默认读 runs/bka 与 runs/k1t0，写 runs/n2
+```
+
+- 输出：`runs/n2/d0.summary.json`（`verdict.D0` 为 `pass` / `fail`，`verdict.M_pp` 为 M），6 个 `runs/n2/d0.<数据集>.<骨干>.numeric.jsonl`。只用 CPU，语料扫描约 5–10 分钟。
+- 预期：退出码 0；`implementation_checks` 三项都是 `true`；`corpus.n_lines` = 21015324；`merged` 里 `n` = 1800、`n_routed` = 122、`n_nonrouted` = 1678、`n_pool_gold` = 1097、`n_all_gold` = 460（与 #14 的 T0 读数相同）。
+- 停止条件：退出码 2（输入有误、0a 不全、清单被改、结果已存在）或 3（实现检查不通过）：停下回报，不改代码重跑。
+
+### 12.3 E5 索引与检索服务（`scripts/e5_dense.py`；建索引与核对用四卡，A 下令后）
+
+**(a) 配方（写死，`n2probe/dense.py` 的 `RECIPE`）**：模型 e5-base-v2；段落输入 `passage: ` + contents（含第一行标题）；查询输入 `query: ` + 查询；最长 512 个 token，超长截断；最后一层隐状态按注意力掩码取均值，再做 L2 归一化；fp16 计算并存储。检索为精确内积：每张卡存四分之一的行（按语料扫描顺序的连续行区间，每卡约 8.1 GB），每块（2^18 行）转 fp32 与查询相乘，取前 k + 16 个候选，再按（内积降序, 行号升序）合并。返回的段号就是语料的 `id` 字段，与 BM25 索引相同，并带正文。
+
+**(b) 自检（CPU，现在就可以跑）**：
+
+```bash
+python scripts/e5_dense.py selftest > runs/n2.e5.selftest.json      # steprag 环境；约 1 分钟；"pass": true 才继续
+# 在装有 faiss 的 retriever 环境里（只用标准库与 faiss、numpy；几秒）：
+python -m unittest tests.test_n2_dense -v 2>&1 | grep -E "faiss|Ran|OK|FAIL"   # test_faiss_index_flat_ip 应为 ok，不是 skipped
+```
+
+- selftest 用随机小索引（含重复向量，多片、多种块大小）把 torch 实现（四卡检索 `TorchIndex`、CPU 单遍参考 `cpu_reference_topk`、fp16 文件读写）与纯 Python 的全量精确检索逐条对照，并核对建索引主循环中途停下再续跑的结果与一次跑完逐字节相同。纯 Python 的全量精确检索即 IndexFlatIP 的语义；faiss 那一项直接与 IndexFlatIP 对照。任一项不通过：停下回报。
+
+**(c) 建索引**（每卡 1 个进程；每卡空闲显存 ≥ 16 GB 即可；推算每卡 15–30 分钟，从严 1 小时）：
+
+```bash
+mkdir -p runs/n2
+python scripts/e5_dense.py build --shard 1/4 --dry-run          # 核对模型目录名、语料与 D0 门控
+for k in 1 2 3 4; do
+  CUDA_VISIBLE_DEVICES=$((k - 1)) python scripts/e5_dense.py build --shard $k/4 --stop-file runs/STOP \
+    > runs/n2/e5.build.s${k}of4.out.json 2> runs/n2/e5.build.s${k}of4.stderr.log &
+done; wait
+python scripts/e5_dense.py merge --shards 4 > runs/n2/e5.merge.out.json     # CPU：核对四片连续、配方相同，写元数据
+```
+
+- 每片写 `e5.s<k>of4.vec`（fp16 向量）、`.pos`（每行在语料里的位置）、`.ids`（每行的段号），每块写完更新 `.progress.json`，完成后写 `.done.json`（含三个文件的 SHA-256）。中断后续跑：同一命令加 `--resume`（截到进度记录处接着做）。出错写 `e5.s<k>of4.failed.json` 并以退出码 1 停下；语料行数与 21,015,324 不符时以退出码 2 停下。
+- merge 写 `e5.meta.json`（格式、配方、模型目录名、行数、语料文件名与字节数、各片与两张表的 SHA-256）、`e5.pos.i64`、`e5.ids.txt`。
+
+**(d) 核对**（四卡；几分钟；不过以退出码 3 停下）：
+
+```bash
+python scripts/e5_dense.py verify > runs/n2/e5.verify.out.json 2> runs/n2/e5.verify.stderr.log   # 同时写 $STEPRAG_E5_INDEX/e5.verify.json
+```
+
+1. 随机抽 1,000 行重新编码，与存储向量的余弦都 ≥ 0.99，且按位置表读到的段号与段号表相同（`reencode`）；
+2. 随机抽 200 行用存储向量自查，第 1 名须是它自己，或与它向量相同、正文相同的重复段，或内积与它自己相差不超过 1e-3 的近重复段（fp16 存储下的“内积相同”；`self_retrieval`）；
+3. 随机抽 20 行作查询，四卡分片检索与 CPU 单遍参考的前 100 等价（内积差 ≤ 1e-4，集合差别只在与第 100 名并列的段上；`sharded_vs_cpu_reference`）。
+
+三项都通过（`"pass": true`）才能启动检索服务（serve 启动时核对 `e5.verify.json`，没有通过即以退出码 2 停下）。
+
+**(e) 检索服务**（接口与 `scripts/bm25_shim.py` 相同：`POST /<index>/_search?size=k`，请求体 `{"query": {"multi_match": {"query": ...}}}`，返回 `hits.hits[]._id`、`_score`、`_source.txt`、`_source.title`（为空）；另有 `GET /<index>/_n2meta` 返回元数据）。标准库 HTTP 服务，单线程，只绑本机。向量放在四张卡上（每卡约 8 GB 加约 1 GB 临时），查询在第 0 卡上编码：
+
+```bash
+nohup python scripts/e5_dense.py serve --port 9201 > runs/n2/e5.serve.log 2>&1 &
+export STEPRAG_E5_URL=http://localhost:9201/wiki18_e5
+curl -s --noproxy localhost "$STEPRAG_E5_URL/_n2meta"   # 预期：format 为 n2-e5-flat-v1，model 为 e5-base-v2，n_rows 为 21015324
+```
+
+- 启动时核对模型目录名与建索引时相同、语料文件的名字与字节数没变、verify 已通过，不符即以退出码 2 停下。D1、D2 运行前也会取一次元数据核对模型名、配方、行数与 verify（也防止 `STEPRAG_E5_URL` 指到 BM25 接口）。
+- 显存不够时可加 `--devices cpu --query-device cpu`，向量留在 CPU（需约 32 GB 内存，D1 会慢到 1–2 小时）；D2 期间不要这样做。D2 做完后停掉服务进程。
+
+### 12.4 D1：检索层检验（`n2_probe.py cover`，CPU；要 BM25 与 E5 两个检索服务）
+
+**(a) 设计**：与 D0 相同的 1,800 个题次。同一份 0a 草稿，只换检索器，所以差别只来自检索器。每种检索器 r ∈ {bm25, e5} 各取：
+- 问题检索前 100（k = 3、5、10、20、50、100 的取全率与“至少一个金标页”比例）；
+- P0：问题检索前 3；
+- C8：P0 ∪ 0a 草稿查询检索前 5，去重，至多 8 段（两遍流程基线的上下文，`baseline_context`）；
+- C：P0 ∪ 0a 草稿查询检索前 20，去重，至多 23 段（标准池，`build_pool`，K = 20）。
+路由题不检索、不进分母。
+
+**(b) 判据 D1（写死）**：Δ_C = P(C_E5 取全) − P(C_BM25 取全)，分母为非路由题次。**D1 通过 ⇔ Δ_C ≥ +5.0 个百分点，自助法 95% 区间下界 > 0，且至少 2 个数据集的 Δ_C > 0。** 自助法：按题聚类（同一题的两个骨干一起抽），按数据集分层，B = 2,000，种子 20261216，百分位取排序后第 ⌈0.025B⌉ 与 ⌈0.975B⌉ 个值（与第 11.4 节同一写法）。只在完整运行时给出判定。
+
+**(c) 实现检查**（不通过以退出码 3 停下，不算否定）：BM25 重查的 P0 或池与 0a 记录不符的题次 ≤ 1%（`bm25_replay_ok`）；E5 问题检索前 100 里至少一个金标页的比例 ≥ BM25 的一半（`e5_floor_ok`，否则多半是编码出错）。
+
+**(d) 只报告**：三种上下文 × 两种检索器的取全率、至少一个金标页的比例、平均金标页数与上下文长度；两种检索器取并集后的覆盖；实体题的答案出现在上下文中的比例；按 D0 类别分列的 E5 新取全（`e5_gain`）与丢失（`e5_loss`）。
+
+**(e) 命令**：
+
+```bash
+export STEPRAG_E5_URL=http://localhost:9201/wiki18_e5     # 12.3 (e) 的服务；STEPRAG_INDEX_URL 沿用 0a 所用的 BM25 接口
+python scripts/n2_probe.py cover --dry-run
+python scripts/n2_probe.py cover > runs/n2/d1.out.json 2> runs/n2/d1.stderr.log
+```
+
+- 输出：`runs/n2/d1.summary.json`（`verdict.D1`、`delta_c_pp`、`bootstrap.delta_c_pp`、`delta_c_pp_by_dataset`、`checks`、`implementation_checks`），6 个 `d1.<数据集>.<骨干>.numeric.jsonl`，6 个 `d1.<数据集>.<骨干>.ids.jsonl`（只有段号，留在执行环境）。约 3,500 次 BM25 查询与同样多的 E5 查询，约 10–60 分钟。
+- 预期：退出码 0；`merged.n_nonrouted` = 1678；`merged.counts.bm25_c_all` 应与 D0 的 `merged.n_all_gold`（460）相同（重查与 0a 一致时）。
+
+### 12.5 D2：四卡读取（`n2_probe.py run` 与 `stats`；A 下令后）
+
+**(a) 题次与骨干**：与 D1 相同；骨干 Llama-3.1-8B-Instruct、Qwen3-8B；提示、示例与贪心解码都用冻结的 `context_pieces` 与 `generate_plain`，与 0a 相同。路由题不生成，不进入任何差值。
+
+**(b) 每种检索器 r ∈ {bm25, e5} 的流程**：P0_r → 草稿 d_r = Single(q, P0_r) → d_r 的草稿查询检索前 20 → C8_r、C_r（规则同 12.4 (a)）。
+
+| 臂 | 读什么 |
+|---|---|
+| Single_r | P0_r（即草稿 d_r） |
+| Iter1_r | C8_r（两遍流程基线） |
+| Pool_r | 整个 C_r |
+| PG_r | C_r 里金标页的各段，按池中顺序；池中至少一个金标页时才跑 |
+| RS_r | 从 C_r 无放回随机取与 PG_r 同样多的段，按池中顺序；与 PG_r 同时跑；种子 hkey("W1-1216-01-rs", 数据集, 题号 + "\|" + 骨干 + "\|" + 检索器) mod 2^32（hkey 与第 11.2 节相同） |
+| Oracle | 题集自带的金标段落（格式 `"标题"\n正文`，按支撑顺序；与第 11.4 节 ① 同一读法），与检索器无关，每个题次一次；读不到金标段落的题不跑（计数报告） |
+
+**(c) 记号**（主口径 strict_line EM；N 为非路由题次）：
+- B_r：Single_r、Iter1_r、Pool_r 中合并 EM 最高的一个，并列时按 Iter1、Pool、Single 的顺序取；在合并样本上选定后，自助法、分数据集、分格与包含式都沿用同一个臂。
+- Sel_r = (1/N) Σ 1[C_r 取全] × (EM(PG_r) − EM(B_r))；SelNet_r 同上，把 B_r 换成 RS_r；ΔSel = Sel_E5 − Sel_BM25。
+
+**(d) 判据 D2（写死；全部满足才算 H-N2 成立）**：
+
+| 编号 | 条件 | 不满足时 |
+|---|---|---|
+| D2-1 证据变了 | Δ_C（E5 − BM25，各用自己的草稿）≥ +5.0 个百分点，且自助法下界 > 0 | H-N2 否定 |
+| D2-2 空间存在 | Sel_E5 ≥ +5.0 个百分点 | H-N2 否定 |
+| D2-3 空间是 E5 打开的 | ΔSel ≥ +2.0 个百分点，自助法下界 > 0，且至少 2 个数据集的 ΔSel > 0 | H-N2 否定 |
+| D2-4 不是长度效应 | SelNet_E5 ≥ 0.5 × Sel_E5 | H-N2 否定 |
+| 同向 | 包含式下 Sel_E5 > 0 且 ΔSel > 0 | H-N2 否定 |
+
+自助法同 12.4 (b)。只在完整运行时给出判定（`verdict.D2`、`verdict.H_N2`）。
+
+**(e) 只报告**：各臂的准确率（EM、包含式、F1）与 E5 − BM25 的端到端差；B_r 答错的题次按 无金标标题 / 语料缺页 / 检索未取全 / 择页可救 / 读取受限（Oracle 也答错）/ 其他 分解；Oracle 在 D0 的 L0 题次上的准确率；按数据集与骨干分列的结果；每个臂的 GPU 秒；BM25 下重新生成的草稿与 0a 草稿的一致率。
+
+**(f) 命令**（检索服务在跑：BM25 shim 与 12.3 (e)；正式运行前暂停保活训练，或确认每卡空闲显存 ≥ 60 GB：检索服务约 9 GB，加两个读取进程）：
+
+```bash
+M_LLAMA=<Llama-3.1-8B-Instruct 的目录>; M_QWEN=<Qwen3-8B 的目录>
+# 1. 冒烟（单卡，Qwen3-8B，HotpotQA 5 题，独立目录）
+mkdir -p runs/n2smoke
+python scripts/n2_probe.py run --dataset hotpotqa --backbone Qwen3-8B --first 5 --out-dir runs/n2smoke --d1-dir runs/n2 --dry-run
+CUDA_VISIBLE_DEVICES=0 STEPRAG_MODEL_DIR="$M_QWEN" python scripts/n2_probe.py run --dataset hotpotqa --backbone Qwen3-8B \
+  --first 5 --out-dir runs/n2smoke --d1-dir runs/n2 > runs/n2smoke/run.out.json 2> runs/n2smoke/run.stderr.log
+python scripts/n2_probe.py stats --first 5 --datasets hotpotqa --backbones Qwen3-8B --out-dir runs/n2smoke --d0-dir runs/n2
+
+# 2. 正式运行（四卡、每卡 2 个进程共 8 个槽位；6 格 × 4 片 = 24 个作业，每个槽位依次做 3 个）
+JOBS=(); for ds in 2wikimultihopqa hotpotqa musique; do for bb in Llama-3.1-8B-Instruct Qwen3-8B; do
+  for k in 1 2 3 4; do JOBS+=("$ds $bb $k"); done; done; done
+for s in 0 1 2 3 4 5 6 7; do (
+  for j in $(seq $s 8 23); do
+    set -- ${JOBS[$j]}; if [ "$2" = Qwen3-8B ]; then md="$M_QWEN"; else md="$M_LLAMA"; fi
+    CUDA_VISIBLE_DEVICES=$((s / 2)) STEPRAG_MODEL_DIR="$md" python scripts/n2_probe.py run --dataset $1 --backbone $2 \
+      --shard $3/4 --stop-file runs/STOP > runs/n2/run.$1.$2.s$3of4.out.json 2> runs/n2/run.$1.$2.s$3of4.stderr.log || break
+  done ) &
+done; wait
+
+# 3. 统计与判定（CPU）
+python scripts/n2_probe.py stats > runs/n2/d2.out.json 2> runs/n2/d2.stderr.log
+```
+
+- 冒烟通过 = 所有命令退出码 0，`run.out.json` 的 `status` 为 `ok`。由冒烟估算：stats 汇总里 `only_report.gpu_seconds` 各项 `sum` 之和 ÷ 冒烟的非路由题次 × 1,678 ÷ 3,600 超过 16 GPU 小时时，先停下回报 A。记录里单进程显存峰值（`gpu_peak_gib`）超过 30 GiB 时改为每卡 1 个进程。
+- 输出：每片 `runs/n2/d2.<数据集>.<骨干>.s<k>of4.jsonl`（含生成文字，只留在执行环境）；`runs/n2/d2.summary.json` 与 6 个 `d2.<数据集>.<骨干>.numeric.jsonl`。推算 9–11 GPU 小时（从严 16），四卡墙钟约 1.5–2.6 小时。
+- 中断后续跑：同一命令加 `--resume`（跳过本片已写的题）。出错的进程写 `*.failed.json` 并停下（退出码 1），该槽位后面的作业不再启动，其余槽位继续；先回报，不要改代码重跑。`stats` 要求 24 片齐全（看部分结果加 `--allow-incomplete`，判定记 `not_evaluated`）。
+
+### 12.6 结论分支与停止规则（写死）
+
+| 情形 | 结论 | 下一步 |
+|---|---|---|
+| D0 不通过（M < 10.0） | N2 被否定：检索器能改动的失分太少 | 不建 E5 索引；回传，由 A 与用户定 |
+| D1 不通过 | N2 被否定：同一草稿下，E5 没有带来足够的金标页 | 不做 D2；回传 |
+| D2 任一条不通过 | N2 被否定：E5 没有打开新的可择页空间 | 回传 |
+| 任何一步的实现检查或核对不通过（退出码 3），或 `not_evaluated` | 不下结论 | 停下回报，查明原因、修正实现后全量重跑该步，判据不变 |
+| D0、D1、D2 全部通过 | H-N2 成立 | 回传；另开任务做方法设计（需用户批准）：以“E5 池里择页”为目标，重新预注册；调参用 k1tune100、筛选用 k1screen500、确认用 k1confirm，全部在 E5 下（e5-base-v2 的微调数据若含 HotpotQA 或 2Wiki 的 train，筛选集改为从 dev 重新抽，见决策报告第 7 节） |
+
+- 否定时的措辞写死：“在 wiki-18 + 8B 读取器下，把 BM25 换成 E5 没有打开新的可择页空间”。不写成“稠密检索无用”，也不推广到别的语料、读取器或检索器。
+- 否定之后，停止在 wiki-18 + 8B 读取器上（无论 BM25 还是 E5）找推理期方法，不递补已否定方向的变体。
+- 任何时候出现 `runs/STOP`、退出码 1 或 3：停下回报。
+
+### 12.7 回传
+
+- 12.1：三份 train.jsonl 的数据集名、SHA-256、字节数、行数（不含路径）；单元测试的项数与跳过数。
+- D0：`d0.summary.json`、6 个 `d0.*.numeric.jsonl`、`runs/n2.d0.stderr.log` 末 50 行。
+- E5（运行了才回传）：`runs/n2.e5.selftest.json`、retriever 环境里 faiss 那一项的输出、4 个 `e5.build.s*of4.out.json`、`e5.merge.out.json`、`e5.verify.json`、各片墙钟；e5-base-v2 的目录名与权重文件的 SHA-256。
+- D1：`d1.summary.json`、6 个 `d1.*.numeric.jsonl`。
+- D2：冒烟的 `run.out.json` 与 stats 输出；正式运行的 `d2.summary.json`、6 个 `d2.*.numeric.jsonl`、每个 run 的 `*.out.json` 与标准错误日志末 50 行；`nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 10 > gpu_mem.n2.csv` 的每卡最大值、实际每卡进程数与墙钟。
+- **不回传**：`d2.*.s*of4.jsonl`（含生成文字）、`d1.*.ids.jsonl`、E5 向量与各表、0a 记录、题集原文、语料或模型权重。
+
+### 12.8 相对决策报告（W1-1216-01）的改动登记（运行前写定）
+
+1. 任务单 W1-1216-02 的决定：E5 型号固定 e5-base-v2；不用 FAISS 进程，用 torch 分片精确内积，并做 IndexFlatIP 的小规模对照（12.3 (b)）；题集沿用 probe300；train 不复制，只回传 SHA-256、字节数、行数；T0-K1 不按数据集分列判定；判据的数字照报告写死。
+2. “草稿有钥”落实为：实体出现在 0a 的**草稿查询**里（即 0a 实际用来检索的文字，答案标记之前的正文句）。只影响只报告项（有钥分布），L1_key 与 L1_nokey 之和（即 M）不受影响。
+3. 新增 D0 实现检查：池中的金标页必须都在语料里。T0 有 overflow 题次时不逐格对数（overflow 把池中金标页记为 0；#14 报 0 题），记 `not_comparable`。
+4. E5 核对增加第 3 项：四卡分片检索与 CPU 单遍参考的前 100 等价（12.3 (d) 3）；自查的“内积相同”按 1e-3 的容差判断（12.3 (d) 2）；并列名次按（内积降序, 行号升序）。fp16 存储使内积几乎相同的段名次可能互换，对覆盖率的影响可以忽略。
+5. 检索服务用标准库实现（单线程，只绑本机），不依赖 fastapi；新增元数据接口 `GET /<index>/_n2meta`，D1、D2 运行前核对模型名、配方与行数。
+6. 代码级门控（12.0）：建索引与 D1 要求 D0 通过，检索服务要求 verify 通过，D2 要求 D1 通过；`--dry-run` 只报告门控状态。
+7. B_r 在合并样本上选定，自助法、分格、分数据集与包含式都沿用同一个臂（报告未写明，取最保守的固定做法）。
+8. D2 的计时全部放在每条记录顶层的 `seconds` 里（续跑合并重复记录时忽略计时）。
+9. 本节的规则与门槛都不随结果调整；不得为通过而放宽任何一条。
