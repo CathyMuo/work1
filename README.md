@@ -64,6 +64,7 @@ scripts/
   bm25_shim.py      BM25 的 ES 兼容接口（pyserini 的 Lucene 索引，第 4 节）
   n2_probe.py       N2 的 D0 / D1 / D2：失分复诊、检索层检验、四卡读取与判定（diag / cover / run / stats，第 12 节）
   e5_dense.py       E5（e5-base-v2）精确内积索引与检索服务（selftest / build / merge / verify / serve，第 12.3 节）
+  c1_corpus.py      C1：用各数据集自带的段落建语料，并核对 BM25 接口接的是哪个库（build / check-index，第 13 节）
 k1probe/            K1 第 0 阶段的检验代码（只推理，不改 steprag/ 的冻结规则）
   chains.py         页面、锚点、连边、链枚举、先验与选链
   batchgen.py       成批生成（每行与 generate_plain 的停止与收尾规则相同）与按行种子的温度采样
@@ -77,6 +78,7 @@ n2probe/            N2（BM25 换成 E5）的检验代码（只推理，不改 s
   stats.py          按题聚类、按数据集分层的自助法；D1、D2 的判据
   arms.py           D1、D2 的上下文（P0、C8、C）与臂（RS 的种子、Oracle 段落）
   dense.py          E5 配方、分片、fp16 向量文件、精确内积检索（纯 Python 参考与 torch 实现）、接口格式、建索引主循环
+  c1.py             C1 的建库规则（段落读法、去重、段号与格式、建库记录与核对）与 D0 的 C1 检查
 tests/              单元测试（只用 CPU；只用标准库，装了 torch、faiss 时另跑三项对照）
 EXPERIMENT_GUIDE.md 实验步骤指南
 ```
@@ -89,6 +91,7 @@ EXPERIMENT_GUIDE.md 实验步骤指南
   `STEPRAG_MODEL_DIR`（本地模型目录）、`STEPRAG_DATA_DIR`（题集与示例文件目录）、`STEPRAG_INDEX_URL`（检索服务的索引地址）。
   N2（指南第 12 节）另用 `STEPRAG_CORPUS_DIR`（语料目录）、`STEPRAG_E5_DIR`（E5 模型目录）、`STEPRAG_E5_INDEX`（E5 向量目录）、
   `STEPRAG_E5_URL`（E5 检索服务的索引地址）。
+  C1（指南第 13 节）另用 `STEPRAG_C1_DIR`（C1 的工作目录：官方发布包、各数据集的语料与 BM25 索引）。
 
 ## 现状
 

@@ -993,3 +993,305 @@ python scripts/n2_probe.py stats > runs/n2/d2.out.json 2> runs/n2/d2.stderr.log
 7. B_r 在合并样本上选定，自助法、分格、分数据集与包含式都沿用同一个臂（报告未写明，取最保守的固定做法）。
 8. D2 的计时全部放在每条记录顶层的 `seconds` 里（续跑合并重复记录时忽略计时）。
 9. 本节的规则与门槛都不随结果调整；不得为通过而放宽任何一条。
+
+## 13. C1：在 N1-语料下复测 T0、复诊 D0（W1-1217-01；判据运行前写死，执行 agent 照此执行）
+
+### 13.0 与前面各节的关系、顺序、授权与预算
+
+- 本节检验 H-cov（决策报告 W1-1216-03 第 5 节；用户 2026-12-16 批准 C1）：K1、K2 的 T0 在 wiki-18 下不过，主要是因为池里的证据不全。做法是**只换语料**：每个数据集用自己 train 与 dev 每题自带的全部段落（含干扰段）去重后建库（N1-语料），一个数据集一个库、一个 BM25 索引。题集（第 10.2 节 (b) 的 probe300）、读取器（Llama-3.1-8B-Instruct、Qwen3-8B）、BM25 参数（k1 = 1.2，b = 0.75，不词干）、0a 的提示与流程、T0 与 D0 的代码和判据都不变。只推理，不训练。
+- 代码：`bka_probe.py 0a` 与 `k1_t0.py` 原样使用，不改代码，只给 C1 自己的目录（`--out-dir` / `--in-dir`）与按数据集设置的 `STEPRAG_INDEX_URL`；D0（第 12.2 节）加 `--corpus-by-dataset` 与 `--probe300-ref` 两个参数（13.4）。新增 `scripts/c1_corpus.py`（建库与接口核对）与 `n2probe/c1.py`（建库规则与 D0 的 C1 检查）。
+- 旧设定的结果（`runs/bka/`、`runs/k1t0/`、`runs/n2/`）**不读、不删、不改**（只有 13.4 的 `--probe300-ref` 读旧汇总里的清单哈希）。C1 的结果都写在 `runs/c1/` 下。
+- 不做：0b–0d、D1、D2、E5、J1；不重跑 N2 的任何一步；不扩大题集。
+- 顺序：13.1 环境与数据 → 13.2 建库、建索引、核对接口、冒烟、0a → 13.3 T0 → 13.4 D0 → 13.6 回传。任何一步按 13.5 停下，就停在那里。
+- 授权：W1-1217-01 已批准本节全部步骤。CPU 步骤（建库、建索引、核对）可以先做；0a 冒烟用单卡，正式运行用四卡（按第 10.2 节 (g) 分片）。
+- 预算（推算，未实测）：0a 约 1,800 × 1.3 GPU 秒 ≈ 0.7 GPUh（第 10.2 节 (g) 的估计；新库比 wiki-18 小得多，检索更快），冒烟 15 题；从严合计不超过 2 GPUh，四卡墙钟约 15–25 分钟。CPU：三个库合计约百万段量级，建库合计约 10–30 分钟，每个索引几分钟，T0、D0 各几分钟。
+- 退出码与第 12.0 节相同（`c1_corpus.py` 也一样）：0 正常（判定为 fail 也是 0）；1 运行中出错；2 参数或输入有误（标准输出为 `{"status": "error", ...}`，在加载模型之前退出）；3 核对或实现检查不通过（不算否定，停下回报）。
+
+### 13.1 环境与数据准备
+
+**(a) 环境变量**：
+
+- `STEPRAG_DATA_DIR`、`STEPRAG_MODEL_DIR`：不变（第 1 节）。
+- `STEPRAG_C1_DIR`（新增）：C1 的工作目录，放在**本地盘**（第 4 节 (b′)），空闲至少 20 GB。布局如下；`corpus/<数据集>/` 里只能有 `corpus.jsonl` 一个文件（pyserini 会读目录里的全部文件）：
+
+```
+$STEPRAG_C1_DIR/
+  src/2wikimultihopqa/train.json、dev.json                                  # 官方发布包（(c)）
+  src/musique/musique_ans_v1.0_train.jsonl、musique_ans_v1.0_dev.jsonl      # 官方发布包（(c)）
+  corpus/<数据集>/corpus.jsonl                                               # 13.2 (b) 写出
+  corpus/<数据集>.build.json                                                 # 建库记录（13.2 (b) 写出）
+  bm25/<数据集>/                                                             # Lucene 索引（13.2 (c)）
+```
+
+- `STEPRAG_INDEX_URL`：C1 里**按数据集**设置，指向该数据集的接口（13.2 (c)）：2wikimultihopqa 为 `http://localhost:9211/c1_2wikimultihopqa`，hotpotqa 为 `http://localhost:9212/c1_hotpotqa`，musique 为 `http://localhost:9213/c1_musique`。每个 0a 进程只设本数据集的值。端口被占用时换别的空闲端口，回传时写明。
+- `STEPRAG_BM25_INDEX`：每个接口进程设为本数据集的索引目录 `$STEPRAG_C1_DIR/bm25/<数据集>`。
+- `STEPRAG_CORPUS_DIR`、`STEPRAG_E5_*`：本节不用，保持原值，不要改成 C1 的目录。
+
+**(b) 数据**：每个数据集 train、dev 两个源文件。题数写死在 `n2probe/c1.py` 的 `EXPECTED_ROWS`，建库时核对。
+
+| 数据集 | 源 | train（题数） | dev（题数） | 读的字段 | 取得 |
+|---|---|---|---|---|---|
+| hotpotqa | FlashRAG（执行环境已有） | `$STEPRAG_DATA_DIR/hotpotqa/train.jsonl`（90,447） | `$STEPRAG_DATA_DIR/hotpotqa/questions.jsonl`（7,405） | `metadata.context` | 不用下载（#14：train 的 metadata 有 context） |
+| 2wikimultihopqa | 2WikiMultihopQA 官方发布包 | `src/2wikimultihopqa/train.json`（167,454） | `src/2wikimultihopqa/dev.json`（12,576） | 顶层 `context`（[标题, 句子列表] 的列表；文件是一个 JSON 数组） | 要下载：FlashRAG 的 train 只有 15,000 题（#14） |
+| musique | MuSiQue-Ans v1.0 官方发布包 | `src/musique/musique_ans_v1.0_train.jsonl`（19,938） | `src/musique/musique_ans_v1.0_dev.jsonl`（2,417） | 顶层 `paragraphs`（每段 `title`、`paragraph_text`） | 要下载：FlashRAG 版只有 `question_decomposition` 里的支撑段，没有干扰段（第 10.2 节 (d) 6） |
+
+- 题集与金标标题始终取 FlashRAG 的 dev（`questions.jsonl`）与 probe300 清单，0a、T0、D0 都用它，与旧设定逐题相同；官方发布包只用来取段落。
+- 题数与上表不符时，建库以退出码 3 停下（`rows_ok` 为 false）：回报 A，**不要自己改代码里的数**。2Wiki 与 MuSiQue 的题数按官方发布包写定，A 在下载时核对。
+
+**(c) 取得**：2Wiki 与 MuSiQue 的官方发布包由 A 安排下载，并核实来源、版本与许可（凭记忆：HotpotQA 为 CC BY-SA 4.0，2WikiMultihopQA 为 Apache-2.0，MuSiQue 为 CC BY 4.0；以 A 的核实为准）。执行环境**不要自己找替代文件**（例如 FlashRAG 的 15,000 题 2Wiki train、只含支撑段的 MuSiQue、其他整理版本）。放到 (a) 的位置后先做 (d)、(e)；取不到时停下回报。派生的语料与索引只留在执行环境，不回传，也不放进公开仓库。
+
+**(d) 记录源文件的 SHA-256**（CPU，几分钟；从标准输入读，会跟随符号链接，输出里只有文件名，没有路径）：
+
+```bash
+mkdir -p runs/c1
+c1sum() { echo "$1 $2 $(basename "$3") $(sha256sum < "$3" | cut -d' ' -f1) $(wc -c < "$3") $(wc -l < "$3")"; }
+{
+  c1sum hotpotqa train "$STEPRAG_DATA_DIR/hotpotqa/train.jsonl"
+  c1sum hotpotqa dev "$STEPRAG_DATA_DIR/hotpotqa/questions.jsonl"
+  c1sum 2wikimultihopqa train "$STEPRAG_C1_DIR/src/2wikimultihopqa/train.json"
+  c1sum 2wikimultihopqa dev "$STEPRAG_C1_DIR/src/2wikimultihopqa/dev.json"
+  c1sum musique train "$STEPRAG_C1_DIR/src/musique/musique_ans_v1.0_train.jsonl"
+  c1sum musique dev "$STEPRAG_C1_DIR/src/musique/musique_ans_v1.0_dev.jsonl"
+} > runs/c1/src.sha256.txt
+```
+
+每行：数据集、划分、文件名、SHA-256、字节数、行数（2Wiki 的文件是 JSON 数组，行数不等于题数，照记即可）。建库记录里另有同样的 SHA-256 与字节数（13.2 (b)），两处必须相同。
+
+**(e) 先 `--dry-run` 列出字段，回传字段名**（CPU；读完整个源文件，照常计数与核对，不写任何文件）：
+
+```bash
+python scripts/c1_corpus.py build --dataset hotpotqa --dry-run > runs/c1/build.hotpotqa.dryrun.json
+python scripts/c1_corpus.py build --dataset 2wikimultihopqa --train "$STEPRAG_C1_DIR/src/2wikimultihopqa/train.json" --dev "$STEPRAG_C1_DIR/src/2wikimultihopqa/dev.json" --dry-run > runs/c1/build.2wikimultihopqa.dryrun.json
+python scripts/c1_corpus.py build --dataset musique --train "$STEPRAG_C1_DIR/src/musique/musique_ans_v1.0_train.jsonl" --dev "$STEPRAG_C1_DIR/src/musique/musique_ans_v1.0_dev.jsonl" --dry-run > runs/c1/build.musique.dryrun.json
+```
+
+- HotpotQA 不用下载，现在就可以做。
+- 输出（纯 ASCII 的 JSON）：`sources.<划分>.fields` 是前 1,000 题的字段结构，只有键名、类型与计数，不含任何值（`top` 为顶层的键，`metadata` 为 metadata 下的键；`context`、`paragraphs`、`question_decomposition`、`supporting_facts` 展开两层）；`fields_used`（段落读自哪个字段、多少题）；`paragraphs_per_question`（每题自带段数的分布）；`counts`；`corpus`（将写出的语料的 SHA-256、字节数、行数）；`probe300`；`checks`（13.2 (b)）。
+- 退出码 0 且 `checks` 全为 true：进 13.2。退出码 3：看哪一项为 false，停下回传这个文件。退出码 2 且输出带 `sources`：字段读不到（例如误用了 FlashRAG 版 MuSiQue），回传字段名，**不要猜**。
+
+**(f) 检查命令**（任何一步失败即停）：
+
+```bash
+STEPRAG_INDEX_URL=http://localhost:9212/c1_hotpotqa python scripts/check_env.py --no-index-check   # 接口在 13.2 (d) 再测
+python -m unittest discover -s tests -p "test_*.py"
+```
+
+- 单元测试预期全部通过：**当前 338 项**（W1-1217-01 新增 `tests/test_c1.py` 20 项；前面各节写的“当前 318 项”是 W1-1216-02 时的数目，以本节为准）；没有 torch 时跳过 2 项，没有 faiss 时跳过 1 项。
+- 其余：pyserini 与 Java（第 4 节的环境）；读取器 Llama-3.1-8B-Instruct、Qwen3-8B（与第 10.2 节相同的目录）；`$STEPRAG_DATA_DIR/demos/<数据集>.json`；`qids/<数据集>_probe300.json`（13.2 (a)）。0a 正式运行前暂停保活训练，或确认每卡空闲显存够 3 个 0a 进程（第 8.2 节；不够就每卡 2 个，作业依次做）。
+- 内存：2Wiki 的 train.json 是一个 JSON 数组，要整份读入；建库时留出至少 16 GB 空闲内存（推算）。
+
+### 13.2 重新生成 0a 记录（需要：0a 的池子取决于语料）
+
+**(a) 哪些要重新生成**：池 C = P0 ∪ 草稿查询的 BM25 前 20；P0 是问题在库里的 BM25 前 3，草稿 d = Single(q, P0) 又取决于 P0。所以换了语料，0a 必须整个重跑；旧的 `runs/bka/0a.*.jsonl` 是 wiki-18 的池子，C1 不用。
+
+| 输入 | C1 里 | 怎么做 |
+|---|---|---|
+| probe300 清单（3 份） | 原样沿用，不重新划分 | 文件在：各步运行前自动核对构造。丢了：`python scripts/bka_probe.py ids` 按第 10.2 节 (b) 的确定性规则重写（先 `--dry-run`）；是否与旧设定逐题相同，由 13.4 的 `--probe300-ref` 核对 |
+| 示例文件 `demos/` | 不变 | 第 2 节；缺了按原节补 |
+| 三个库与建库记录 | 新建 | (b) |
+| 三个 BM25 索引与接口 | 新建 | (c)、(d) |
+| 0a 记录 | 在新库上重跑，写 `runs/c1/bka/` | (e)、(f) |
+| T0 | 在 C1 的 0a 上重算，写 `runs/c1/k1t0/` | 13.3 |
+| D0 | 在 C1 的 0a、T0 与新库上重算，写 `runs/c1/n2/` | 13.4 |
+| 0b–0d、D1、D2、J1 | 不做 | — |
+
+**(b) 建库**（CPU；每个库几分钟到二十分钟）：
+
+```bash
+python scripts/c1_corpus.py build --dataset hotpotqa > runs/c1/build.hotpotqa.json 2> runs/c1/build.hotpotqa.stderr.log
+python scripts/c1_corpus.py build --dataset 2wikimultihopqa --train "$STEPRAG_C1_DIR/src/2wikimultihopqa/train.json" --dev "$STEPRAG_C1_DIR/src/2wikimultihopqa/dev.json" > runs/c1/build.2wikimultihopqa.json 2> runs/c1/build.2wikimultihopqa.stderr.log
+python scripts/c1_corpus.py build --dataset musique --train "$STEPRAG_C1_DIR/src/musique/musique_ans_v1.0_train.jsonl" --dev "$STEPRAG_C1_DIR/src/musique/musique_ans_v1.0_dev.jsonl" > runs/c1/build.musique.json 2> runs/c1/build.musique.stderr.log
+```
+
+规则（写死在 `n2probe/c1.py`，运行前写定，不得事后修改）：
+
+1. 每个数据集一个库：train 与 dev 每题自带的全部段落（含干扰段）。
+2. 读法：2Wiki、HotpotQA 读 `context`（先 `metadata.context`，没有再读顶层 `context`；形状与第 11.2 节读金标段落相同（`k1probe/data.py` 的 `context_paragraphs`）：列式对象、[标题, 句子] 列表或对象列表，句子以单个空格连接）；MuSiQue 读 `paragraphs`（先 `metadata.paragraphs`，没有再读顶层；每段要有 `title` 与 `paragraph_text`）。读不到时以退出码 2 停下，输出字段结构。
+3. 标题与正文各自把连续空白并成一个空格、去掉首尾空白；任一为空的段落跳过（`n_empty_title`、`n_empty_text`）。
+4. 按（标题, 正文）逐字去重：先 train 后 dev，各按文件顺序与题内段落顺序，第一次出现的保留（`n_duplicates`）。同标题、不同正文的段各自保留，按第 11.3 节 (b) 1 合成一页。
+5. 段号 `c1-<数据集>-<7 位序号>`，序号从 0 起、按保留顺序；与 wiki-18 的纯数字段号不会相同。
+6. 每行 `{"id": 段号, "contents": "\"标题\"\n正文"}`，ASCII 编码的 JSON Lines，与 wiki-18 同格式（首行是带双引号的标题），第 10.2 节 (d) 0b 第 1 条的标题规则原样适用。
+7. 先写 `corpus.jsonl.tmp`，核对全部通过后才改名为 `corpus.jsonl`，再写建库记录 `corpus/<数据集>.build.json`（源文件名、SHA-256、字节数、题数，字段结构，各项计数，语料的 SHA-256、字节数、行数，probe300 的核对；不含正文与路径）。
+
+核对（`checks`；任一为 false 就不写语料，以退出码 3 停下回报）：
+
+| 项 | 内容 |
+|---|---|
+| `rows_ok` | train、dev 的题数与 13.1 (b) 的表相同 |
+| `single_field_ok` | 同一源文件里，每题的段落都读自同一个字段 |
+| `distractors_ok` | 两个源文件里，每题自带段数的中位数都 ≥ 5（金标只有 2–4 段；源文件只有支撑段时停下） |
+| `probe300_gold_titles_ok` | probe300 每题的金标支撑标题（FlashRAG dev，读法与规范化同 D0）都在库里，即 L0 = 0 |
+| `title_roundtrip_ok` | 每段的首行按标题规则解析回来就是它的标题（标题里带引号的也对） |
+| `written_sha256_ok` | 正式建库时：写出的文件的 SHA-256 与边写边算的相同 |
+
+- 只报告：`gold_text_only_report`（FlashRAG dev 里 probe300 的金标段落，正文在库里逐字找到的个数；不同来源的空白与版本可能有差别，不作门槛）、`counts.n_titles_multi_passage`。
+- 不覆盖：建库记录或语料已存在，或语料目录里已有别的 *.json / *.jsonl 时，以退出码 2 停下。需要重建时换 `--root`（旧的保留），回传时写明原因。
+- 预期：退出码 0；`status` 为 `ok`；`checks` 全为 true；`corpus.lines` = `counts.n_passages`；`corpus.sha256` 与 13.1 (e) 的 dry-run 相同；`sources.<划分>.sha256` 与 13.1 (d) 相同。
+
+**(c) 建 BM25 索引、启动接口**（参数与第 4 节 (b) 完全相同，只换输入与输出目录）：
+
+```bash
+for D in 2wikimultihopqa hotpotqa musique; do
+  ls "$STEPRAG_C1_DIR/corpus/$D"                     # 只能有 corpus.jsonl 一个文件
+  test ! -e "$STEPRAG_C1_DIR/bm25/$D" || { echo "索引目录已存在：$D，停下"; break; }
+  python -m pyserini.index.lucene \
+    --collection JsonCollection --input "$STEPRAG_C1_DIR/corpus/$D" --index "$STEPRAG_C1_DIR/bm25/$D" \
+    --generator DefaultLuceneDocumentGenerator --threads 16 --storePositions --storeDocvectors --storeRaw \
+    --stemmer none > runs/c1/index.$D.log 2>&1
+done
+STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/2wikimultihopqa" python scripts/bm25_shim.py --port 9211 > runs/c1/shim.2wikimultihopqa.log 2>&1 &
+STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/hotpotqa" python scripts/bm25_shim.py --port 9212 > runs/c1/shim.hotpotqa.log 2>&1 &
+STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/musique" python scripts/bm25_shim.py --port 9213 > runs/c1/shim.musique.log 2>&1 &
+```
+
+- `--stemmer` 不存在时停止并报告，不得改用其他分析器（同第 4 节）。索引日志里的文档数必须等于该库建库记录的 `corpus.lines`。
+- 每个接口进程只开一个索引；URL 里的索引名只是标签，哪个端口接的是哪个库由 (d) 核对。0a 全部完成后可以关掉三个接口（T0、D0 不检索）。
+
+**(d) 核对接口**（必做；三个数据集都通过才能进冒烟与 0a）：
+
+```bash
+# 1. 接口与直接调用 pyserini 的 top-3 逐条相同（第 4 节 (d) 的同一脚本，只看本数据集）
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/2wikimultihopqa" python scripts/bm25_check.py --datasets 2wikimultihopqa > runs/c1/bm25_check.2wikimultihopqa.txt
+# 2. 接口接的就是本数据集的 C1 库：probe300 前 20 个非路由题各取前 20 段，段号都在本库里、正文与库里逐字相同
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa python scripts/c1_corpus.py check-index --dataset 2wikimultihopqa > runs/c1/check_index.2wikimultihopqa.json
+# 3. 环境检查（发一条测试查询）
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa python scripts/check_env.py
+# hotpotqa（9212）、musique（9213）同样各做一遍
+```
+
+- 通过：`bm25_check` 的 `n_mismatch` = 0；`check-index` 退出码 0，`checks` 全为 true（`corpus_sha256_ok`、`corpus_lines_ok`、`hits_ok`、`ids_in_corpus_ok`、`texts_match_ok`）；`check_env` 为“通过”。
+- `check-index` 退出码 3：这个 URL 接的不是本数据集的 C1 库（或语料被改过），停下，不进 0a。
+
+**(e) 冒烟**（单卡，Qwen3-8B，每个数据集 5 题，独立目录；`STEPRAG_MODEL_DIR` 指向 Qwen3-8B）：
+
+```bash
+python scripts/bka_probe.py ids --dry-run          # probe300 清单与构造相同（只核对，不写）
+mkdir -p runs/c1/bka_smoke
+O="--backbone Qwen3-8B --out-dir runs/c1/bka_smoke --first 5 --stop-file runs/STOP"
+CUDA_VISIBLE_DEVICES=0 STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa python scripts/bka_probe.py 0a --dataset 2wikimultihopqa $O > runs/c1/bka_smoke/0a.2wikimultihopqa.Qwen3-8B.stdout.json
+CUDA_VISIBLE_DEVICES=0 STEPRAG_INDEX_URL=http://localhost:9212/c1_hotpotqa python scripts/bka_probe.py 0a --dataset hotpotqa $O > runs/c1/bka_smoke/0a.hotpotqa.Qwen3-8B.stdout.json
+CUDA_VISIBLE_DEVICES=0 STEPRAG_INDEX_URL=http://localhost:9213/c1_musique python scripts/bka_probe.py 0a --dataset musique $O > runs/c1/bka_smoke/0a.musique.Qwen3-8B.stdout.json
+python scripts/k1_t0.py --in-dir runs/c1/bka_smoke --out-dir runs/c1/k1t0_smoke --backbones Qwen3-8B --first 5 > runs/c1/k1t0_smoke.out.json
+python scripts/n2_probe.py diag --in-dir runs/c1/bka_smoke --out-dir runs/c1/n2_smoke --t0-summary runs/c1/k1t0_smoke/t0.summary.json --corpus-by-dataset "$STEPRAG_C1_DIR/corpus" --backbones Qwen3-8B --first 5 > runs/c1/n2_smoke.out.json
+```
+
+- 通过：所有命令退出码 0；`n2_smoke.out.json` 的 `implementation_checks` 全为 true（其中 `pool_ids_in_corpus_ok` 为 true，说明 0a 用的是 C1 的库），`t0_crosscheck.status` 为 `match`；判定都是 `not_evaluated`（只跑了部分题）。记下每题草稿的 GPU 秒（`draft_seconds_by_backbone`）。不通过即停止并报告。
+
+**(f) 0a 正式运行**（四卡；6 格 × 2 片 = 12 个作业，每卡 3 个进程，各做 1 个）：
+
+```bash
+mkdir -p runs/c1/bka
+# 每个作业：<接口> 为该数据集的 STEPRAG_INDEX_URL（13.1 (a)）；STEPRAG_MODEL_DIR 设为该骨干的目录；<k> 为 1 或 2
+CUDA_VISIBLE_DEVICES=<卡号> STEPRAG_INDEX_URL=<接口> python scripts/bka_probe.py 0a --dataset <数据集> --backbone <骨干> --out-dir runs/c1/bka --shard <k>/2 --stop-file runs/STOP > runs/c1/bka/0a.<数据集>.<骨干>.s<k>of2.stdout.json 2> runs/c1/bka/0a.<数据集>.<骨干>.s<k>of2.stderr.log
+```
+
+- 每个（数据集, 骨干）先加 `--dry-run` 跑一次（不加载模型、不检索、不写文件）。
+- 报错：该进程以退出码 1 停下，报错写入 `<结果文件>.failed.json`；查明原因后加 `--resume` 续跑（第 10.2 节 (f)）。`runs/STOP` 存在时做完当前题即停。
+- 预期：`runs/c1/bka/` 下 12 个分片文件 `0a.<数据集>.<骨干>.s<k>of2.jsonl`，每个（数据集, 骨干）合并后 300 题。路由只看问题文字，所以路由题与旧设定相同：合计 1,800 个题次，路由 122，非路由 1,678（13.4 的 `merged` 核对）。每条记录 `pool_ids` 里的段号都以 `c1-<数据集>-` 开头。`pool_texts` 含段落正文，只留在执行环境，不回传。
+- 显存：运行期间用 `nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 10 > gpu_mem.c1.csv` 采样，回传每卡最大值与实际每卡进程数。
+
+### 13.3 T0（C1 版；零 GPU，`scripts/k1_t0.py`，代码不改）
+
+```bash
+python scripts/k1_t0.py --in-dir runs/c1/bka --out-dir runs/c1/k1t0 --dry-run      # 照常计算并打印，不写文件
+python scripts/k1_t0.py --in-dir runs/c1/bka --out-dir runs/c1/k1t0 > runs/c1/k1t0.out.json 2> runs/c1/k1t0.stderr.log
+```
+
+- 不给 `--in-dir`、`--out-dir` 时，脚本读写旧设定的 `runs/bka`、`runs/k1t0`：C1 里**必须**照上面写。`runs/c1/k1t0/t0.summary.json` 已存在时拒绝覆盖（只完整运行一次）。
+- 输出：`runs/c1/k1t0/t0.summary.json`（纯 ASCII；`guide` 字段仍是 `11.3`，因为代码没改，C1 由目录区分）与 6 个 `t0.<数据集>.<骨干>.numeric.jsonl`。0a 不全时退出码 2。
+- **判据（与第 11.3 节 (d) 一字不改，写死在 `scripts/k1_t0.py` 的 `U_MIN_PP`、`AVAIL_MIN`、`K2_JOIN_MIN`）**：
+
+| 编号 | 条件 | 不满足时 |
+|---|---|---|
+| T0-K1 | U ≥ 8.0 个百分点，且 P(avail \| 非路由 ∧ 池中至少一个金标页) ≥ 0.50 | K1 出局 |
+| T0-K2 | P(exact_joinable \| 非路由) ≥ 0.30 | K2 关闭（不做 J1b） |
+
+  只在完整运行（三个数据集、两个骨干、每格 300 题、未用 `--first`）时给出判定：读 `verdict.T0_K1`、`verdict.T0_K1_U`、`verdict.T0_K1_avail`、`verdict.T0_K2` 与 `merged_rates`；否则记 `not_evaluated`。门槛比较只留 1e-9 的浮点容差。
+- **T0 的判定以 13.4 的实现检查全部通过为前提**：D0 查出 0a 的池子与新库对不上（例如接错了索引）时，这次 T0 作废（13.5）。
+- **K2 的 exact_joinable 在新语料下怎样变化**（解读用，不改判据）：exact_joinable 要求全部金标页都在池 C 里（`k1probe/chains.py` 的 `exact_joinable`，L403–404 是这一条），再从与锚点同名的金标页只经精确度 1 的边走遍金标页。所以 P(exact_joinable | 非路由) ≤ P(池 C 取全 | 非路由)。wiki-18 下（#14）取全只有 460/1678 = 0.274，门槛 0.30 在结构上达不到；取全的 460 个题次里 exact_joinable 为 281，即 281/460 = 0.611（由 #14 的两个计数相除）。换成新语料，这个上界变成 C1 的取全率（13.4 的 P1 读数）。若取全题次里的比例仍是 0.611，T0-K2 需要取全率 ≥ 0.30 / 0.611 ≈ 0.49，与 P1 的 0.50 相当；但新取全的题多半更难，这个比例可能下降。K1 也受取全率牵动：wiki-18 下取全的 460 个题次里 avail 不低于 0.602（chain_ok 277/460），只有部分金标页的 637 个题次里不超过 0.210；U 可能因为草稿变好而下降，所以不作预测。
+
+### 13.4 D0 复诊（C1 版；CPU，`scripts/n2_probe.py diag --corpus-by-dataset`）
+
+```bash
+python scripts/n2_probe.py diag --in-dir runs/c1/bka --out-dir runs/c1/n2 --t0-summary runs/c1/k1t0/t0.summary.json --corpus-by-dataset "$STEPRAG_C1_DIR/corpus" --probe300-ref runs/n2/d1.summary.json --dry-run
+python scripts/n2_probe.py diag --in-dir runs/c1/bka --out-dir runs/c1/n2 --t0-summary runs/c1/k1t0/t0.summary.json --corpus-by-dataset "$STEPRAG_C1_DIR/corpus" --probe300-ref runs/n2/d1.summary.json > runs/c1/n2.d0.out.json 2> runs/c1/n2.d0.stderr.log
+```
+
+- `--probe300-ref`：旧设定 D1 的汇总（决策报告第 5 节指定用它的 `probe300_sha256`），只读。它不在时改用 `runs/n2/d0.summary.json`（同一字段）；两个都不在时去掉这个参数，`probe300_ref.status` 记 `absent`，照常运行，回传时注明，由 A 与 DECISION_LOG 比对。
+- 给了 `--corpus-by-dataset` 时：不读 wiki-18 与 `STEPRAG_CORPUS_DIR`，每个数据集扫自己的库。`--in-dir`、`--out-dir`、`--t0-summary` 落在第 12 节的默认目录（`runs/bka`、`runs/n2`、`runs/k1t0/t0.summary.json`），或同时给了 `--corpus`，或 T0 的汇总不存在时，以退出码 2 停下。
+- 规则、类别与 M：与第 12.2 节 (b)–(d) 相同（`n2probe/cover.py` 未改）；只是“金标页在不在语料里”改为在本数据集的库里查。
+- **实现检查**（`implementation_checks`；任一为 false 即以退出码 3 停下，`verdict.D0` 记 `implementation_check_failed`，不算否定）：
+
+| 项 | 内容 |
+|---|---|
+| `corpus_lines_ok` | 每个库的行数与建库记录相同（代替第 12.2 节 (e) 的 21,015,324） |
+| `corpus_sha256_ok` | 每个库的 SHA-256 与建库记录相同 |
+| `pool_gold_in_corpus_ok` | 池中的金标页都在库里（同第 12.2 节 (e)） |
+| `t0_crosscheck_ok` | 与 C1 的 T0 逐格对数（`t0_crosscheck.status` 为 `match`；同第 12.2 节 (e)） |
+| `all_gold_titles_in_corpus_ok` | probe300 的金标标题全在各自的库里，即 L0 = 0 |
+| `pool_ids_in_corpus_ok` | 0a 池中的段号都在本数据集的库里，且正文与库里逐字相同（防止 0a 接错索引） |
+| `probe300_sha256_ok` | probe300 三份清单的 SHA-256 与 `--probe300-ref` 相同（`probe300_ref.status` 为 `match`；`absent` 时记 true，回传注明） |
+
+  0a 不全、probe300 清单与构造不符时以退出码 2 停下（同第 12.2 节 (e)）。
+- 预期：退出码 0；7 项实现检查都是 true；`setting` 为 `C1`，`guide` 为 `13.4`；`merged` 里 `n` = 1800、`n_routed` = 122、`n_nonrouted` = 1678，`merged.categories.L0` = 0；`corpus.by_dataset.<数据集>.n_lines` = `expected`，`n_pool_ids_not_in_corpus` = 0。只用 CPU，几分钟。
+- **判据与在 C1 里的作用**：
+  - C1 的结论只看 T0（13.3），并以本节 7 项实现检查全部通过为前提。
+  - `verdict.D0`（M ≥ 10.0 个百分点，代码与门槛不变）照算，但在 C1 里**只报告**（`verdict.role` 为 `only_report_in_C1`）：C1 不建 E5，不做 D1、D2。各类别的分布用来和 wiki-18 的 D0 逐题配对解读。
+  - `c1_predictions_only_report`：H-cov 的预测（决策报告第 5 节；只用于解读，不作门槛）。P1：`merged_rates.all_gold_in_pool_given_nonrouted` ≥ 0.50（wiki-18 为 0.274），读 `P1_holds`；P2：T0-K2 保留（`P2_T0_K2_retained`）；P3：T0-K1 的 avail 一项通过（`P3_T0_K1_avail`）。P2、P3 从 C1 的 T0 汇总读（完整运行时）。U 不作预测。
+
+### 13.5 停止条件、结论分支与改动登记
+
+**(a) 停止条件**（停下回报，不改代码重跑）：
+
+- 任何一步退出码 1、2、3，或出现 `runs/STOP`。
+- 13.1：官方发布包取不到、题数不符或字段读不到。不得用替代文件。
+- 13.2：建库核对不通过；`--stemmer` 不存在；`bm25_check` 的 `n_mismatch` ≠ 0；`check-index` 退出码 3；冒烟不通过。
+- 13.4：实现检查不通过时，这次的 T0 判定作废。查明原因、修正实现后，从受影响的那一步起全量重跑（判据不变），回传写明原因与两次的结果（同第 10.2 节 (f)）。
+- 每一步只完整运行一次；结果文件已存在时脚本拒绝覆盖；不得看了结果再改判据、题集、建库规则或参数后重跑。
+
+**(b) 结论分支（写死，照决策报告第 5 节）**：
+
+| 情形 | 结论 | 下一步 |
+|---|---|---|
+| T0-K1 不通过，且 T0-K2 关闭 | K1、K2 在一般意义上出局；工作一的方法线整体收尾，不再改设定。P1 成立：证据齐了机制也不行，H-cov 被否定；P1 不成立：换了语料证据仍进不了池，瓶颈在查询与草稿（G1）。两种情况结论相同 | 回传，由 A 与用户定 |
+| 任一项通过 | 只说明该机制的前提在 S1 下成立 | 下一步是 S1 下的 J1 税探针（推算约 20 GPU 小时）：另开任务，先核完 12 篇查新，再报用户批准；本任务不做 |
+| 13.4 的实现检查不通过（退出码 3），或判定为 `not_evaluated` | 不下结论 | 停下回报，按 (a) 处理 |
+
+- 不推翻已有结论：C1 通过时，K1、K2 在 wiki-18 下的否定仍然成立，只是原因解释为覆盖不足；GMST、D-1、StepRead、出处闸门、查询创新不重测，也不递补。
+
+**(c) 改动登记**（相对决策报告第 5 节的预注册与第 10–12 节；运行前写定）：
+
+1. 源文件（W1-1217-01 的决定）：HotpotQA 用 FlashRAG 的 train 与 dev（`metadata.context`，不用下载）；2Wiki 用官方发布包的 train.json 与 dev.json（FlashRAG 的 train 只有 15,000 题（#14），用它就不是“全部段落”；dev 也取同一发布包，来源一致）；MuSiQue 用官方 MuSiQue-Ans v1.0 的 train 与 dev（FlashRAG 版没有干扰段，第 10.2 节 (d) 6）。决策报告说的“可能零下载”只对 HotpotQA 成立。题集与金标标题仍取 FlashRAG 的 dev，不变。
+2. 建库细则（报告没有写到的，在此写定）：空白规范化、空段跳过、规范化后逐字去重（先 train 后 dev，第一次出现的保留）、段号格式 `c1-<数据集>-<7 位序号>`、ASCII 编码。HotpotQA 用自带段落的并集，不用 2017 年的摘要全库（报告第 5 节已登记）。
+3. 新增建库核对（13.2 (b)）：题数、单一字段、每题段数中位数 ≥ 5、probe300 金标标题全在库里、标题往返。报告把 L0 = 0 列为 D0 的实现检查，这里在建库时先查一遍，D0 里照样再查。
+4. 新增接口核对 `c1_corpus.py check-index`（13.2 (d)）：0a 之前查 0a 要用的接口是否接到本数据集的库。
+5. 0a 的入口：报告写“只加语料与索引名参数”。实际上 `bka_probe.py 0a` 已经按进程读 `STEPRAG_INDEX_URL`，也有 `--out-dir`，所以不改代码；换语料就是按数据集设接口地址。
+6. D0：报告写“只把语料行数的检查换成新库的行数”。落实为 `--corpus-by-dataset`：每个数据集扫自己的库，行数与建库记录比；另加 SHA-256、L0 = 0（报告已列）、池中段号与正文的一致性（新增，防接错索引）、`--probe300-ref` 的清单哈希比对（报告已列“probe300 的 SHA-256 一致”）。`verdict.D0` 在 C1 里只报告，并输出 P1–P3 的读数。不给 `--corpus-by-dataset` 时，D0 与第 12.2 节完全相同（原有单测不变、全部通过）。
+7. 13.1 (b) 的题数是运行前写定的常数：HotpotQA 与 MuSiQue 的 train 与 #14 报的 FlashRAG 题数相同；2Wiki 按官方发布包写定，由 A 下载时核对。不符即停，不悄悄改数。
+8. 不变：`steprag/`、`k1probe/`、`bka_probe.py`、`k1_t0.py`、`bm25_shim.py`、`bm25_check.py`、`n2probe/cover.py`、`n2probe/corpus.py`；probe300；读取器；BM25 参数；提示；T0 判据；D0 的规则与 M 门槛。本节的规则与门槛不随结果调整，不得为通过而放宽任何一条。
+
+### 13.6 回传清单
+
+只回传不含文字的文件。“不含文字”指不含段落正文、问题、草稿或答案；题号、段号、文件名与数值可以有。
+
+| 文件 | 格式 | 含文字吗 | 回传 |
+|---|---|---|---|
+| `runs/c1/src.sha256.txt`（13.1 (d)） | 文本，每行 6 列 | 不含（文件名与数值） | 回传 |
+| `runs/c1/build.<数据集>.dryrun.json` ×3（13.1 (e)） | ASCII JSON | 不含（键名、类型与计数；题号至多 5 个） | 回传 |
+| `$STEPRAG_C1_DIR/corpus/<数据集>.build.json` ×3（与 `runs/c1/build.<数据集>.json` 内容相同） | ASCII JSON | 不含 | 回传 |
+| `runs/c1/build.<数据集>.stderr.log` ×3 | 文本 | 不含（进度与计数） | 末 50 行 |
+| `runs/c1/index.<数据集>.log` ×3 | 文本 | 不含正文，可能含路径 | 只抄索引文档数与耗时 |
+| `runs/c1/bm25_check.<数据集>.txt` ×3 | 文本与 JSON | `n_mismatch` = 0 时不含；不为 0 时 `mismatch_samples` 含问题文字 | 只回传 `n`、`n_mismatch`、`gold_in_top5_rate` 与延迟 |
+| `runs/c1/check_index.<数据集>.json` ×3 | ASCII JSON | 不含（计数与段号） | 回传 |
+| `runs/c1/bka_smoke/0a.*.stdout.json` ×3、`runs/c1/k1t0_smoke.out.json`、`runs/c1/n2_smoke.out.json` | ASCII JSON | 不含 | 回传 |
+| `runs/c1/bka/0a.*.stdout.json` ×12 | ASCII JSON | 不含（计数与耗时） | 回传 |
+| `runs/c1/bka/0a.*.stderr.log` ×12 | 文本 | 不含正文（进度；报错时有报错信息） | 末 50 行 |
+| `runs/c1/k1t0/t0.summary.json`、6 个 `t0.*.numeric.jsonl` | ASCII JSON、JSON Lines | 不含（题号、题型与数值标记） | 回传 |
+| `runs/c1/n2/d0.summary.json`、6 个 `d0.*.numeric.jsonl` | ASCII JSON、JSON Lines | 不含（题号、类别与数值） | 回传 |
+| `runs/c1/k1t0.stderr.log`、`runs/c1/n2.d0.stderr.log` | 文本 | 不含 | 末 50 行 |
+| `gpu_mem.c1.csv` | CSV | 不含 | 每卡最大值与实际每卡进程数 |
+| 旧设定的 `runs/n2/d0.summary.json`、`runs/n2/d1.summary.json`、`runs/k1t0/t0.summary.json`（还在才传；只读，不重跑） | ASCII JSON | 不含 | 回传：供逐题配对，也补上 #15 的原件 |
+| `*.failed.json`（若有） | JSON | 有报错与调用栈，可能含路径 | 只抄报错一行，删去路径 |
+| `corpus.jsonl`、官方源文件、BM25 索引、`runs/c1/bka/0a.*.jsonl`、`runs/c1/bka_smoke/0a.*.jsonl` | — | 含正文、草稿 | **不回传** |
+
+另在回传正文里写明：单元测试的项数与跳过数；Python、torch、transformers、pyserini、Java 的版本与 GPU 型号；用了哪三个端口；各步的耗时（每个库的建库与建索引、冒烟、0a 的墙钟与 GPU 小时、T0、D0）；每一步通过或不通过、遇到的问题。

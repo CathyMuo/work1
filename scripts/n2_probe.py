@@ -6,6 +6,10 @@
   diag   D0，即 N1 的失分复诊（CPU，主要耗时是扫描一遍语料，约 5–10 分钟）：读第 10.2 节 0a 的记录（probe300 × 两个骨干，
          1,800 个题次），把草稿答错的非路由题次分成 L0 / L2 / L1_pool / L1_key / L1_nokey，算 M 并判定 D0；
          同时与 T0 的汇总（runs/k1t0/t0.summary.json）逐格对数。
+         C1（第 13.4 节）加 --corpus-by-dataset <根>：每个数据集扫自己的库（c1_corpus.py build 的产物），另做 C1 的
+         实现检查（行数与 SHA-256 与建库记录相同、probe300 金标标题全在库里、0a 池中段号都在本数据集的库里且正文相同；
+         给了 --probe300-ref 时，probe300 清单的 SHA-256 与旧设定的汇总相同）；verdict.D0 在 C1 里只报告。
+         不给 --corpus-by-dataset 时与第 12.2 节完全相同。
   cover  D1，检索层检验（CPU；要 BM25 与 E5 两个检索服务在跑）：同一份 0a 草稿，只换检索器，比较 P0、C8、C 三种上下文的
          金标页覆盖，判定 D1。完整运行要求 D0 已通过。
   run    D2 的读取（GPU）：每种检索器 r ∈ {bm25, e5} 跑 Single、Iter1、Pool、PG、RS 五个臂，另加 Oracle。
@@ -39,7 +43,7 @@ sys.path.insert(0, HERE)
 
 import bka_probe as bka  # noqa: E402
 from k1probe import data as kd  # noqa: E402
-from n2probe import arms, corpus as cp, cover as cv, dense as dn, stats as st  # noqa: E402
+from n2probe import arms, c1, corpus as cp, cover as cv, dense as dn, stats as st  # noqa: E402
 from steprag.config import ENV_INDEX_URL, P0_TOP_K, get_env  # noqa: E402
 from steprag.io_utils import done_ids  # noqa: E402
 from steprag.retrieval import HttpBM25Retriever  # noqa: E402
@@ -208,17 +212,115 @@ def t0_crosscheck(path: str, first, cells: Sequence[dict], rows_by_cell: Dict[Tu
     return {"status": "match" if not mism else "mismatch", "mismatches": mism, "rows_only_report": rows_report}
 
 
+def c1_check_dirs(args) -> None:
+    """C1 的 D0 必须显式给出 C1 自己的 0a 目录、结果目录与 T0 汇总，不能落到第 12 节的默认目录（旧设定的结果），
+    且 T0 必须已经跑完（第 13.4 节）。"""
+    defaults = {"--in-dir": (args.in_dir, os.path.join("runs", "bka")),
+                "--out-dir": (args.out_dir, os.path.join("runs", "n2")),
+                "--t0-summary": (args.t0_summary, os.path.join("runs", "k1t0", "t0.summary.json"))}
+    bad = [k for k, (v, d) in defaults.items() if os.path.abspath(v) == os.path.abspath(d)]
+    if bad:
+        raise InputError(f"C1 的 D0 不能用第 12 节的默认目录（旧设定的结果）：{', '.join(bad)}；按第 13.4 节给出 runs/c1/ 下的目录")
+    if args.corpus:
+        raise InputError("--corpus 与 --corpus-by-dataset 只能给一个（C1 用后者，第 13.4 节）")
+    if not os.path.isfile(args.t0_summary):
+        raise InputError(f"找不到 C1 的 T0 汇总 {os.path.basename(args.t0_summary)}：C1 的 D0 在 T0 之后运行（第 13.4 节）")
+
+
+def c1_scan(args, dss, bbs, inputs, recs, c1in) -> Dict[str, dict]:
+    """C1：每个数据集扫自己的库，记行数、SHA-256、找到的金标标题，并核对 0a 池中的段号与正文。"""
+    out = {}
+    for ds in dss:
+        wanted = {g for x in inputs[ds]["rows"].values() for g in x["gnorms"]}
+        ds_recs = [r for bb in bbs for r in recs[(ds, bb)].values()]
+        ids = {str(p) for r in ds_recs for p in (r.get("pool_ids") or [])}
+        files = c1in[ds]["files"]
+        log(f"C1：扫描 {ds} 的库，找 {len(wanted)} 个金标标题、{len(ids)} 个池中段号")
+        try:
+            found, n_lines, digests, dup = c1.scan(files, wanted, ids, log)
+            cons = c1.pool_consistency(ds_recs, digests)
+        except c1.C1Error as e:
+            raise InputError(str(e)) from e
+        out[ds] = {"found": found, "wanted": wanted, "n_lines": n_lines, "sha256": kd.sha256_file(files[0]),
+                   "dup": dup, "cons": cons}
+    return out
+
+
+def c1_corpus_summary(dss, c1in, c1s, n_files: int, scan_s: float) -> dict:
+    by_ds = {}
+    for ds in dss:
+        rec, s = c1in[ds]["record"]["corpus"], c1s[ds]
+        by_ds[ds] = {"file": rec["file"], "n_lines": s["n_lines"], "expected": rec["lines"], "sha256": s["sha256"],
+                     "sha256_expected": rec["sha256"], "n_gold_titles_wanted": len(s["wanted"]),
+                     "n_gold_titles_found": len(s["found"] & s["wanted"]), "n_pool_ids": s["cons"]["n_pool_ids"],
+                     "n_pool_ids_not_in_corpus": s["cons"]["n_not_in_corpus"],
+                     "n_pool_text_mismatch": s["cons"]["n_text_mismatch"], "n_duplicate_pool_ids_in_corpus": s["dup"],
+                     "first_pool_ids_not_in_corpus": s["cons"]["first_ids_not_in_corpus"]}
+    return {"n_lines": sum(v["n_lines"] for v in by_ds.values()), "expected": sum(v["expected"] for v in by_ds.values()),
+            "n_files": n_files, "n_gold_titles_wanted": sum(v["n_gold_titles_wanted"] for v in by_ds.values()),
+            "n_gold_titles_found": sum(v["n_gold_titles_found"] for v in by_ds.values()), "scan_s": round(scan_s, 1),
+            "by_dataset": by_ds}
+
+
+def c1_predictions(mrates: dict, t0_path: str) -> dict:
+    """H-cov 的预测 P1–P3（决策报告第 5 节）的读数：只用于解读，不作门槛。P2、P3 读 T0 汇总的判定（完整运行时）。"""
+    p1 = mrates.get("all_gold_in_pool_given_nonrouted")
+    v = None
+    try:
+        with open(t0_path, encoding="utf-8") as f:
+            s = json.load(f)
+        v = s.get("verdict") if s.get("full_run") else None
+    except (OSError, ValueError):
+        v = None
+    return {"P1_all_gold_in_pool_given_nonrouted": p1, "P1_min": c1.P1_MIN,
+            "P1_holds": None if p1 is None else bool(p1 >= c1.P1_MIN - cv.EPS),
+            "P2_T0_K2_retained": None if not v else v.get("T0_K2") == "j1b_eligible",
+            "P3_T0_K1_avail": None if not v else v.get("T0_K1_avail"),
+            "note": "predictions of H-cov; for interpretation only, not gates (guide 13.4)"}
+
+
+def c1_probe_ref(path: Optional[str], sha: Dict[str, str]) -> dict:
+    """C1：probe300 各清单的 SHA-256 与旧设定的汇总（例如 runs/n2/d1.summary.json）里的 probe300_sha256 逐个比对，
+    以便与旧设定逐题配对（第 13.4 节）。不给时记 absent，由 A 与 DECISION_LOG 比对。"""
+    if not path:
+        return {"status": "absent", "file": None, "mismatched": []}
+    name = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            ref = json.load(f).get("probe300_sha256")
+    except (OSError, ValueError, AttributeError) as e:
+        raise InputError(f"读不到 --probe300-ref 里的 probe300_sha256（{name}）：{e}") from e
+    if not isinstance(ref, dict) or any(not isinstance(ref.get(ds), str) for ds in sha):
+        raise InputError(f"{name} 的 probe300_sha256 缺数据集：要有 {sorted(sha)}")
+    bad = [ds for ds in sha if ref[ds] != sha[ds]]
+    return {"status": "mismatch" if bad else "match", "file": name, "mismatched": bad}
+
+
 def stage_diag(args) -> int:
     dss, bbs = list(dict.fromkeys(args.datasets)), list(dict.fromkeys(args.backbones))
     spath = os.path.join(args.out_dir, "d0.summary.json")
     refuse_existing(spath, args.dry_run)
-    corpus = args.corpus or get_env(cp.ENV_CORPUS_DIR)
-    if not corpus:
-        raise InputError(f"缺少语料：设 {cp.ENV_CORPUS_DIR}（wiki-18 的 JsonCollection 目录）或 --corpus")
-    try:
-        files = cp.corpus_files(corpus)
-    except cp.CorpusError as e:
-        raise InputError(str(e)) from e
+    c1in = None
+    if args.corpus_by_dataset:
+        c1_check_dirs(args)
+        c1in = {}
+        for ds in dss:
+            try:
+                c1in[ds] = {"record": c1.read_record(args.corpus_by_dataset, ds),
+                            "files": c1.corpus_files_checked(args.corpus_by_dataset, ds)}
+            except c1.C1Error as e:
+                raise InputError(str(e)) from e
+        files = [f for ds in dss for f in c1in[ds]["files"]]
+    else:
+        if args.probe300_ref:
+            raise InputError("--probe300-ref 只用于 C1：与 --corpus-by-dataset 一起给（第 13.4 节）")
+        corpus = args.corpus or get_env(cp.ENV_CORPUS_DIR)
+        if not corpus:
+            raise InputError(f"缺少语料：设 {cp.ENV_CORPUS_DIR}（wiki-18 的 JsonCollection 目录）或 --corpus")
+        try:
+            files = cp.corpus_files(corpus)
+        except cp.CorpusError as e:
+            raise InputError(str(e)) from e
     t_start = time.time()
     inputs = {ds: load_inputs(args, ds) for ds in dss}
     recs, bads, missing_all = {}, {}, []
@@ -230,18 +332,29 @@ def stage_diag(args) -> int:
                 missing_all.append(f"{ds}/{bb} missing {len(miss)}")
     wanted = {g for ds in dss for x in inputs[ds]["rows"].values() for g in x["gnorms"]}
     sha = {ds: inputs[ds]["list_sha256"] for ds in dss}
+    pref = None if c1in is None else c1_probe_ref(args.probe300_ref, sha)
     if args.dry_run:
+        extra = {} if c1in is None else {
+            "setting": "C1", "guide": "13.4", "probe300_ref": pref,
+            "c1_corpus_lines_expected": {ds: c1in[ds]["record"]["corpus"]["lines"] for ds in dss}}
         print(bka.dump_ascii({"status": "dry_run", "stage": "d0", "guide": "12.2", "datasets": dss, "backbones": bbs,
                               "probe300_sha256": sha, "n_corpus_files": len(files), "n_gold_titles_wanted": len(wanted),
                               "n_0a_records": {f"{d}/{b}": len(v) for (d, b), v in recs.items()},
-                              "incomplete": missing_all, "t0_summary_present": os.path.isfile(args.t0_summary)}))
+                              "incomplete": missing_all, "t0_summary_present": os.path.isfile(args.t0_summary),
+                              **extra}))
         return EXIT_OK
     log(f"扫描语料（{len(files)} 个文件），找 {len(wanted)} 个金标标题")
     t_scan = time.time()
-    try:
-        found, n_lines = cp.scan_titles(files, wanted, log)
-    except cp.CorpusError as e:
-        raise InputError(str(e)) from e
+    c1s = None
+    if c1in is None:
+        try:
+            found, n_lines = cp.scan_titles(files, wanted, log)
+        except cp.CorpusError as e:
+            raise InputError(str(e)) from e
+        found_by_ds = {ds: found for ds in dss}
+    else:
+        c1s = c1_scan(args, dss, bbs, inputs, recs, c1in)
+        found_by_ds = {ds: c1s[ds]["found"] for ds in dss}
     scan_s = time.time() - t_scan
     cells, numeric, rows_by_cell = [], {}, {}
     for ds in dss:
@@ -254,7 +367,7 @@ def stage_diag(args) -> int:
                 x = inp["rows"][q]
                 try:
                     rows.append(cv.analyze_d0(recs[(ds, bb)][q], x["question"], x["golds"], x["gold_titles"], ds,
-                                              found))
+                                              found_by_ds[ds]))
                 except ValueError as e:
                     raise InputError(str(e)) from e
             c = cv.cell_counts(rows)
@@ -268,12 +381,28 @@ def stage_diag(args) -> int:
     mrates = cv.cell_rates(merged)
     per_bb_secs = {bb: cv.draft_seconds_stats([r for (d, b), rs in rows_by_cell.items() if b == bb for r in rs])
                    for bb in bbs}
-    corpus_by_ds = {ds: cv.corpus_share({q: x["gnorms"] for q, x in inputs[ds]["rows"].items()}, found)
+    corpus_by_ds = {ds: cv.corpus_share({q: x["gnorms"] for q, x in inputs[ds]["rows"].items()}, found_by_ds[ds])
                     for ds in dss}
     t0 = t0_crosscheck(args.t0_summary, args.first, cells, rows_by_cell)
-    impl = {"corpus_lines_ok": n_lines == cp.CORPUS_LINES,
-            "pool_gold_in_corpus_ok": merged.get("n_pool_gold_not_in_corpus", 0) == 0,
-            "t0_crosscheck_ok": t0["status"] != "mismatch"}
+    if c1s is None:
+        impl = {"corpus_lines_ok": n_lines == cp.CORPUS_LINES,
+                "pool_gold_in_corpus_ok": merged.get("n_pool_gold_not_in_corpus", 0) == 0,
+                "t0_crosscheck_ok": t0["status"] != "mismatch"}
+        corpus_summary = {"n_lines": n_lines, "expected": cp.CORPUS_LINES, "n_files": len(files),
+                          "n_gold_titles_wanted": len(wanted), "n_gold_titles_found": len(found),
+                          "scan_s": round(scan_s, 1)}
+    else:       # C1（第 13.4 节）：行数改与建库记录比，另加 SHA-256 与三项 C1 检查
+        corpus_summary = c1_corpus_summary(dss, c1in, c1s, len(files), scan_s)
+        by = corpus_summary["by_dataset"]
+        impl = {"corpus_lines_ok": all(v["n_lines"] == v["expected"] for v in by.values()),
+                "corpus_sha256_ok": all(v["sha256"] == v["sha256_expected"] for v in by.values()),
+                "pool_gold_in_corpus_ok": merged.get("n_pool_gold_not_in_corpus", 0) == 0,
+                "t0_crosscheck_ok": t0["status"] != "mismatch",
+                "all_gold_titles_in_corpus_ok": all(v["n_gold_titles_found"] == v["n_gold_titles_wanted"]
+                                                    for v in by.values()),
+                "pool_ids_in_corpus_ok": all(v["n_pool_ids_not_in_corpus"] == 0 and v["n_pool_text_mismatch"] == 0
+                                             and v["n_duplicate_pool_ids_in_corpus"] == 0 for v in by.values()),
+                "probe300_sha256_ok": pref["status"] != "mismatch"}
     full = full_run_of(args, dss, bbs, cells, bool(missing_all))
     m_pp = mrates["M_pp"]
     if not all(impl.values()):
@@ -286,18 +415,21 @@ def stage_diag(args) -> int:
         "status": "ok", "stage": "d0", "guide": "12.2", "task": TASK, "first": args.first, "datasets": dss,
         "backbones": bbs, "full_run": full, "probe300_sha256": sha,
         "thresholds": {"M_min_pp": cv.M_MIN_PP, "eps": cv.EPS},
-        "corpus": {"n_lines": n_lines, "expected": cp.CORPUS_LINES, "n_files": len(files),
-                   "n_gold_titles_wanted": len(wanted), "n_gold_titles_found": len(found), "scan_s": round(scan_s, 1)},
+        "corpus": corpus_summary,
         "corpus_share_only_report": corpus_by_ds, "merged": merged, "merged_rates": mrates,
         "draft_seconds_by_backbone": per_bb_secs, "t0_crosscheck": t0, "implementation_checks": impl,
         "verdict": {"D0": verdict, "M_pp": m_pp,
                     "reason": None if full else "partial run (--first, a subset, or incomplete 0a)"},
         "incomplete": missing_all, "cells": cells, "elapsed_s": round(time.time() - t_start, 1),
     }
+    if c1s is not None:
+        summary.update(guide="13.4", task=c1.TASK, setting="C1", probe300_ref=pref,
+                       c1_predictions_only_report=c1_predictions(mrates, args.t0_summary))
+        summary["verdict"]["role"] = "only_report_in_C1"
     write_outputs(args.out_dir, "d0.summary.json", summary, numeric)
     print(bka.dump_ascii(summary))
     if verdict == "implementation_check_failed":
-        log("D0 的实现检查不通过：不下结论，停下回报（第 12.6 节）。" + json.dumps(impl))
+        log("D0 的实现检查不通过：不下结论，停下回报（第 12.6 节；C1 见第 13.5 节）。" + json.dumps(impl))
         return EXIT_CHECK
     return EXIT_OK
 
@@ -827,6 +959,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--corpus", default=None, help=f"wiki-18 语料目录或文件；默认 ${cp.ENV_CORPUS_DIR}")
     p.add_argument("--t0-summary", default=os.path.join("runs", "k1t0", "t0.summary.json"),
                    help="T0 的汇总（逐格对数用；默认 runs/k1t0/t0.summary.json）")
+    p.add_argument("--corpus-by-dataset", default=None,
+                   help="C1（第 13.4 节）：每个数据集一个库的根目录（c1_corpus.py build 的 --root，通常为 "
+                        "$STEPRAG_C1_DIR/corpus）；给出时不读 wiki-18，--in-dir、--out-dir、--t0-summary 必须显式给出")
+    p.add_argument("--probe300-ref", default=None,
+                   help="C1：旧设定的汇总（含 probe300_sha256，例如 runs/n2/d1.summary.json），逐个数据集比对清单的 "
+                        "SHA-256（第 13.4 节）；不给时记 absent")
 
     p = sub.add_parser("cover", help="D1：检索层检验（CPU；要 BM25 与 E5 两个检索服务）")
     common(p)
