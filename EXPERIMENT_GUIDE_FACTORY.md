@@ -1304,8 +1304,8 @@ python scripts/n2_probe.py diag --in-dir runs/c1/bka --out-dir runs/c1/n2 --t0-s
 - 本节只做 J1 中检验 H1 的部分，称 J1a。理由有两条。其一，K1 在 wiki-18（#14）与 C1（#21）下 T0-K1 都不通过，按第 11.6 节第 2–4 条，T0-K1 不通过时 J1 不论判为哪一种，K1 都出局，所以 K1 的 k1、rs、iso、sc 四个臂不跑。其二，K2 的逐页抽取臂（J1b）在第 11 节里没有写规格，要等 J1a 判为 `h1_pass`、K2 的查新也通过之后另开任务（14.6）。
 - 做法：沿用第 11.4 节的 `tax_probe.py`（prep / run / stats）与 k1probe300（#14 已写出），只改两处：② 的难负例取自本数据集 C1 库（13.2）的 BM25 前 100，③ 的随机段从同一个库里抽。只读 c1、c2、c3、c4、rbm25 五个臂。判据为第 11.4 节 (g) 的 T1-1 至 T1-3，一字不改。
 - 不做：K1 的四个臂、K2 的任何臂、J1b、确认集、任何训练；不重建 C1 的库与索引；不读、不改 `runs/c1/` 下 C1 已有的结果（0a、T0、D0）。
-- 授权：14.1、14.2 只用 CPU，A 下令后可以先做。**14.3 冒烟与 14.4 正式运行要占卡（要暂停保活训练），必须等用户批准**；批准前只做到 14.2。
-- 顺序：14.1 → 14.2 prep（正式与冒烟两份，CPU）→ 关闭接口 → 暂停保活训练 → 14.3 冒烟（单卡）→ 14.4 正式（四卡）→ 恢复保活训练 → 14.5 统计（CPU）→ 14.8 回传。任何一步按 14.6 停下，就停在那里。
+- 授权：14.1、14.2 只用 CPU，A 下令后可以先做。**14.3 冒烟与 14.4 正式运行要占卡（要暂停保活训练），必须等用户批准**；批准前只做到 14.2。（W1-1217-03：14.3 (a) 冒烟的 prep 只用 CPU，与 14.2 同样 A 下令后可做；占卡的是 14.3 (b)。）
+- 顺序：14.1 → 14.2 prep（正式与冒烟两份，CPU）→ 关闭接口 → 暂停保活训练 → 14.3 冒烟（单卡）→ 14.4 正式（四卡）→ 恢复保活训练 → 14.5 统计（CPU）→ 14.8 回传。任何一步按 14.6 停下，就停在那里。**W1-1217-03 改**：冒烟的 prep 不在 14.2 做，改为 14.2 正式 prep → 关闭接口 → 14.3 (a)（CPU：重开接口、核对、冒烟 prep、与正式 prep 比对、关闭接口）→ 暂停保活训练 → 14.3 (b) 冒烟读取（单卡）→ 14.4 正式（四卡），其后不变。
 - 预算（推算，未实测）：每个（题, 骨干）读 5 行：1 行只有金标段，4 行各约 20 段，一批读完，约 2–5 GPU 秒。1,800 个（题, 骨干）合计约 1–2.5 GPU 小时，从严不超过 3 GPU 小时；冒烟估算超过 4 GPU 小时即停（14.3）。四卡 8 个进程的墙钟约 20–40 分钟（含加载模型）；占卡窗口（冒烟加正式）约 1 小时。prep 每个数据集约 300 次 BM25 查询（取前 100），再扫一遍本数据集的库，推算每个数据集几分钟（未实测）。
 - 退出码同第 11.4 节，另加一种：C1 的语料或接口核对不通过时，prep 以退出码 3 停下，不写任何文件，标准输出为 `{"status": "check_failed", ...}`（带核对结果）。
 
@@ -1364,24 +1364,91 @@ STEPRAG_INDEX_URL=http://localhost:9213/c1_musique python scripts/tax_probe.py p
 
 - 预期：退出码 0；`runs/c1/j1a/prep.<数据集>.summary.json` 里 `setting` 为 `C1`、`arm_set` 为 `h1`、`guide` 为 `14.2`，`stop` 为 false，上表三项为 true，`index_check.n_hits` 约为 300 × 100，`n_ok` 接近 300。只报告：`neg_words_mean_only_report`（②、③ 负例段的平均词数，看两者长度是否相当）、`n_with_anchor` 等链的计数。
 - 不覆盖：prep 的结果已存在时以退出码 2 停下（换 `--out-dir`，回传写明原因）。
-- 冒烟用的 prep（14.3）也在这时做：上面三条正式命令各加 `--first 5`，`--out-dir` 换成 `runs/c1/j1a_smoke`，标准输出写到 `runs/c1/j1a_smoke.prep.<数据集>.out.json`。
+- ~~冒烟用的 prep（14.3）也在这时做：上面三条正式命令各加 `--first 5`，`--out-dir` 换成 `runs/c1/j1a_smoke`，标准输出写到 `runs/c1/j1a_smoke.prep.<数据集>.out.json`。~~ **W1-1217-03 起作废**：冒烟的 prep 改按 14.3 (a) 做（每个数据集前 40 题，目录 `runs/c1/j1a_smoke40/`）；按原文做出的 `runs/c1/j1a_smoke/`（#22，musique 以退出码 3 停下）保留不动、不再使用。
 - 正式与冒烟的 prep 都做完后，可以关掉三个接口（run 与 stats 不检索）。
 
-### 14.3 冒烟（单卡，Qwen3-8B，每个数据集 5 题，独立目录；用户批准并暂停保活训练后）
+### 14.3 冒烟（单卡，Qwen3-8B，每个数据集前 40 题，独立目录；W1-1217-03 改，登记见 (c)）
+
+W1-1217-03 起，本节代替原 14.3 与 14.2 末条“冒烟用的 prep”。冒烟从每个数据集 k1probe300 的前 5 题改为前 40 题，目录改为 `runs/c1/j1a_smoke40/`。`scripts/tax_probe.py` 不改；判据、5% 停止规则、题集、读取器与 C1 的库都不改；14.4 正式运行不变。(a) 只用 CPU，A 下令后即可做；(b) 占卡，要用户批准并暂停保活训练。
+
+#### (a) 冒烟的 prep（CPU；要三个接口；在暂停保活训练之前做）
+
+```bash
+# 0. 拉取含本节的提交后先跑单测（预期 360 项全部通过：W1-1217-03 新增 tests/test_j1a_smoke.py 7 项；有 torch 时只跳过 faiss 一项）
+python -m unittest discover -s tests -p "test_*.py"
+# 1. 重开三个接口（命令同 14.1，只换日志名）
+STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/2wikimultihopqa" python scripts/bm25_shim.py --port 9211 > runs/c1/j1a_smoke40.shim.2wikimultihopqa.log 2>&1 &
+STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/hotpotqa" python scripts/bm25_shim.py --port 9212 > runs/c1/j1a_smoke40.shim.hotpotqa.log 2>&1 &
+STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/musique" python scripts/bm25_shim.py --port 9213 > runs/c1/j1a_smoke40.shim.musique.log 2>&1 &
+# 2. 逐个核对（同 14.1 的三步；输出换新文件名，不覆盖 14.1 的文件）
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa STEPRAG_BM25_INDEX="$STEPRAG_C1_DIR/bm25/2wikimultihopqa" python scripts/bm25_check.py --datasets 2wikimultihopqa > runs/c1/j1a_smoke40.bm25_check.2wikimultihopqa.txt
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa python scripts/c1_corpus.py check-index --dataset 2wikimultihopqa > runs/c1/j1a_smoke40.check_index.2wikimultihopqa.json
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa python scripts/check_env.py
+# hotpotqa（9212，c1_hotpotqa）、musique（9213，c1_musique）同样各做一遍
+# 3. 冒烟的 prep：每个数据集 k1probe300 的前 40 题，新目录（旧目录 runs/c1/j1a_smoke/ 保留不动、不再使用）
+mkdir -p runs/c1/j1a_smoke40
+STEPRAG_INDEX_URL=http://localhost:9211/c1_2wikimultihopqa python scripts/tax_probe.py prep --datasets 2wikimultihopqa --corpus-by-dataset "$STEPRAG_C1_DIR/corpus" --arm-set h1 --first 40 --out-dir runs/c1/j1a_smoke40 > runs/c1/j1a_smoke40.prep.2wikimultihopqa.out.json 2> runs/c1/j1a_smoke40.prep.2wikimultihopqa.stderr.log
+STEPRAG_INDEX_URL=http://localhost:9212/c1_hotpotqa python scripts/tax_probe.py prep --datasets hotpotqa --corpus-by-dataset "$STEPRAG_C1_DIR/corpus" --arm-set h1 --first 40 --out-dir runs/c1/j1a_smoke40 > runs/c1/j1a_smoke40.prep.hotpotqa.out.json 2> runs/c1/j1a_smoke40.prep.hotpotqa.stderr.log
+STEPRAG_INDEX_URL=http://localhost:9213/c1_musique python scripts/tax_probe.py prep --datasets musique --corpus-by-dataset "$STEPRAG_C1_DIR/corpus" --arm-set h1 --first 40 --out-dir runs/c1/j1a_smoke40 > runs/c1/j1a_smoke40.prep.musique.out.json 2> runs/c1/j1a_smoke40.prep.musique.stderr.log
+# 4. 与正式 prep 逐行比对（只读两份 prep；只打印数据集、冒烟的题数与 True/False，不打印正文）
+python -c "L=lambda p: [l for l in open(p, encoding='utf-8') if l.strip()]; [print(d, len(s), len(s) > 0 and s == L('runs/c1/j1a/prep.%s.jsonl' % d)[:len(s)]) for d in ('2wikimultihopqa', 'hotpotqa', 'musique') for s in [L('runs/c1/j1a_smoke40/prep.%s.jsonl' % d)]]"
+# 5. 关掉三个接口（(b)、14.4、14.5 都不检索）
+```
+
+- 通过（全部满足才进 (b)）：
+  - 单测全部通过（360 项）。
+  - 三个数据集：`n_mismatch` = 0；`check-index` 退出码 0、`checks` 全为 true；`check_env` 为“通过”。端口被占用时换别的空闲端口，回传时写明。
+  - 第 3 步三条命令退出码都为 0；三个 `runs/c1/j1a_smoke40/prep.<数据集>.summary.json` 的 `first` 为 40、`n_list` 为 40、`stop` 为 false，`setting` 为 `C1`、`arm_set` 为 `h1`，`corpus_check.lines_ok`、`corpus_check.sha256_ok`、`index_check.ok` 都为 true，`index_check.n_hits` 约为 40 × 100。
+- 预期（由 #22 回传的正式 prep 推出，见 (c) 第 2 条）：2wikimultihopqa 的 `n_ok` 为 40；hotpotqa 为 40 或 39（正式 prep 跳过的那 1 题在前 40 题里时为 39）；musique 为 39，`skipped` 为 `{"hard_short": 1}`（即 train_14800），`skip_share` 为 0.025。第 4 步打印三行，每行第二列等于该数据集的 `n_ok`，第三列为 `True`。
+- 不通过：
+  - 任一命令退出码不为 0（prep 为 3 是停止检查或 C1 核对不通过，为 2 是输入有误，例如目录里已有结果）：停下回报，不要换参数或目录重跑。这时还没有暂停保活训练，也没有占卡。
+  - 第 4 步出现 `False`，或 `n_ok` 与上面的预期不同（退出码仍为 0、`stop` 仍为 false）：照常进 (b)，回传时写明是哪个数据集。只报告：正式运行只读 `runs/c1/j1a/` 的正式 prep，不受影响。
+
+#### (b) 冒烟的读取与统计（单卡，Qwen3-8B；用户批准并暂停保活训练后）
 
 ```bash
 M_QWEN=<Qwen3-8B 的目录>
 for ds in 2wikimultihopqa hotpotqa musique; do
   CUDA_VISIBLE_DEVICES=0 STEPRAG_MODEL_DIR="$M_QWEN" python scripts/tax_probe.py run --dataset $ds --backbone Qwen3-8B \
-    --first 5 --out-dir runs/c1/j1a_smoke > runs/c1/j1a_smoke/run.$ds.out.json 2> runs/c1/j1a_smoke/run.$ds.stderr.log
+    --first 40 --out-dir runs/c1/j1a_smoke40 > runs/c1/j1a_smoke40/run.$ds.out.json 2> runs/c1/j1a_smoke40/run.$ds.stderr.log
 done
-python scripts/tax_probe.py stats --first 5 --backbones Qwen3-8B --out-dir runs/c1/j1a_smoke > runs/c1/j1a_smoke.stats.out.json
-python -c "import json,glob; r=[json.loads(l) for f in glob.glob('runs/c1/j1a_smoke/run.*.jsonl') for l in open(f) if l.strip()]; s=[x['seconds'] for x in r]; print(len(s), round(sum(s)/len(s),2), round(sum(s)/len(s)*1800/3600,2), max(x['gpu_peak_gib'] or 0 for x in r))"
+python scripts/tax_probe.py stats --first 40 --backbones Qwen3-8B --out-dir runs/c1/j1a_smoke40 > runs/c1/j1a_smoke40.stats.out.json
+python -c "import json,glob; r=[json.loads(l) for f in glob.glob('runs/c1/j1a_smoke40/run.*.jsonl') for l in open(f) if l.strip()]; s=[x['seconds'] for x in r]; print(len(s), round(sum(s)/len(s),2), round(sum(s)/len(s)*1800/3600,2), max(x['gpu_peak_gib'] or 0 for x in r))"
 ```
 
-- 最后一行只打印四个数：题数、每题平均秒数、按 1,800 个（题, 骨干）推算的 GPU 小时、单进程显存峰值（GiB）。
-- 通过：所有命令退出码 0；三个 `run.*.out.json` 的 `arm_set` 为 `h1`、`rows_per_question_mean` 为 5；stats 的 `guide` 为 `14.5`，判定为 `not_evaluated`（只跑了部分题）。不通过即停止并报告。
-- 推算超过 4 GPU 小时：停下回报 A，不进 14.4。单进程显存峰值超过 35 GiB：14.4 改为每卡 1 个进程（只用 4 个槽位，作业顺序不变，墙钟约加倍）。
+- 最后一行只打印四个数：题数（三个数据集冒烟 prep 的 `n_ok` 之和，预期 118 或 119）、每题平均秒数、按 1,800 个（题, 骨干）推算的 GPU 小时、单进程显存峰值（GiB）。
+- 通过：所有命令退出码 0；三个 `run.*.out.json` 的 `status` 为 `ok`、`arm_set` 为 `h1`、`rows_per_question_mean` 为 5、`n_done_this_run` 等于该数据集冒烟 prep 的 `n_ok`；stats 的 `guide` 为 `14.5`，判定为 `not_evaluated`（只跑了部分题），`incomplete` 为空列表。不通过即停止并报告。
+- 推算超过 4 GPU 小时：停下回报 A，不进 14.4。单进程显存峰值超过 35 GiB：14.4 改为每卡 1 个进程（只用 4 个槽位，作业顺序不变，墙钟约加倍）。这两条与原 14.3 相同。
+- 冒烟的准确率等数字只用来确认流程跑通，不据此做任何决定，也不据此改任何东西（14.6）。
+
+#### (c) 改动登记（W1-1217-03；在冒烟读取之前写定）
+
+1. 原规格与新规格：
+
+| 项 | 原规格（原 14.3 与 14.2 末条） | 新规格（本节） |
+|---|---|---|
+| 冒烟的题 | 每个数据集 k1probe300 的前 5 题（`--first 5`） | 前 40 题（`--first 40`） |
+| 目录 | `runs/c1/j1a_smoke/` | `runs/c1/j1a_smoke40/`；旧目录保留不动，不再使用 |
+| 冒烟 prep 的时点 | 14.2，与正式 prep 一起 | (a)：重开接口、按 14.1 核对之后；暂停保活训练之前 |
+| 冒烟读取 | 单卡 Qwen3-8B，约 15 题 | 单卡 Qwen3-8B，118 或 119 题 |
+| 通过与停止条件 | 原 14.3 | 原 14.3 全部保留；另加 (a) 的核对与逐行比对（比对只报告） |
+| 代码 | — | 不改：`scripts/tax_probe.py` 与 W1-1217-02 的提交相同（md5 `02fa98f8…`）；只新增 `tests/test_j1a_smoke.py`（7 项） |
+
+2. 理由：
+   - 5% 停止规则（第 11.4 节 (b)、14.2；`tax_probe.py` 的 `MAX_SKIP_SHARE`）是按每个数据集 300 题定的。5 题时一题就是 20%：前 5 题里只要有一题负例不足，冒烟就停，与负例构造是否正常无关。#22 正是这样：musique 前 5 题中的 train_14800（清单下标 2）难负例不足 17 段；正式 300 题里也只跳过它一题（1/300），`stop` 为 false。
+   - 冒烟的 prep 是正式 prep 的前缀：随机段按整份清单的长度与题在清单里的位置抽，难负例只取决于问题与本数据集的库，都与 `--first` 无关。所以冒烟跳过哪些题，正式 prep 已经定了。按 #22 回传的正式 prep，前 40 题里 2Wiki 跳过 0 题、HotpotQA 至多 1 题、MuSiQue 1 题，跳过比例至多 2.5%，是门槛的一半。`tests/test_j1a_smoke.py` 在合成数据上证明了前缀关系，(a) 第 4 步在执行环境再核一遍。
+   - 为什么是 40：要让一题跳过也不触发规则，至少要 20 题；20 题时 1/20 恰为 5%（规则是“超过 5%”才停，能过，但没有余量）。40 题时每个数据集跳过 2 题也不停，也是厂内的建议。118–119 题比 15 题更能估准每题秒数与显存峰值，而 (b) 的两条决定（超过 4 GPU 小时即停、超过 35 GiB 改每卡 1 个进程）正依赖这两个数。
+   - 不改代码：不加“冒烟时忽略停止规则”的开关，停止规则在冒烟与正式运行里原样生效；正式运行用的 `tax_probe.py` 就是做出正式 prep 的那一份。
+3. 不采用的方案：
+   - 冒烟专用的开关（#22 的 A1 后半）：要在正式运行之前改 `tax_probe.py`，多出一条绕过停止规则的路径；改冒烟题数已能解决，不需要。
+   - 用 `--ids` 指定 5 题（#22 的 A2）：`tax_probe.py` 没有 `--ids`，要改代码；而且是看到哪一题被跳过之后再挑题。
+   - 不做冒烟、直接正式运行（#22 的 A3）：违反 14.0 的顺序。
+   - `--first 20`：恰在门槛上，见第 2 条。
+4. 改动时点：2026-12-16，W1-1217-03。正式 prep（14.2）已做完并通过；按原规格做的冒烟 prep 在 musique 上以退出码 3 停下（#22）。此时还没有任何读取，没有占卡，没有暂停保活训练，没有看到任何模型输出。
+5. 对正式运行的影响：没有。正式 prep（`runs/c1/j1a/`）不重做；14.4 的命令不变；14.5 只读 `runs/c1/j1a/`；判据 T1-1 至 T1-3、5% 停止规则、题集、读取器、C1 的库与索引、代码都不变。冒烟只决定两件运行上的事（是否超过 4 GPU 小时、每卡几个进程），判定为 `not_evaluated`，不进入判定。
+6. 预算（推算，未实测）：冒烟读取 118–119 个（题, 骨干），每个约 2–5 GPU 秒，加 3 次加载模型，单卡墙钟约 5–13 分钟（原规格约 2–4 分钟）；占卡窗口（冒烟加正式）仍约 1 小时。(a) 只用 CPU：重开接口与核对几分钟；三次 prep 各检索 40 题、扫一遍本数据集的库，推算各一两分钟。
+7. 文件：`runs/c1/j1a_smoke40/` 的 prep 与 run 文件（含段落正文与生成文字）同 14.6 末条，留在执行环境，不要删除，不回传。旧目录 `runs/c1/j1a_smoke/`（只有 prep，#22）也保留不动。
+8. 指南的改动：本节整节改写；14.0 的“授权”“顺序”两条、14.2 末条“冒烟用的 prep”、14.8 的冒烟两处只加指向本节的说明；其余各节一字不改。原 14.3 的原文见提交 e30bbe6（W1-1217-02）。
 
 ### 14.4 正式运行（四卡；用户批准并暂停保活训练后）
 
@@ -1460,11 +1527,11 @@ python scripts/tax_probe.py stats --out-dir runs/c1/j1a > runs/c1/j1a.stats.out.
 | `runs/c1/j1a.bm25_check.<数据集>.txt` ×3 | 文本与 JSON | `n_mismatch` = 0 时不含 | 只回传 `n`、`n_mismatch`、`gold_in_top5_rate` 与延迟 |
 | `runs/c1/j1a.check_index.<数据集>.json` ×3 | ASCII JSON | 不含 | 回传 |
 | `runs/c1/j1a/prep.<数据集>.summary.json` ×3、`runs/c1/j1a.prep.*.out.json` ×3、`.stderr.log` 末 50 行 | ASCII JSON、文本 | 不含 | 回传 |
-| 冒烟：`runs/c1/j1a_smoke/prep.*.summary.json` ×3、`run.*.out.json` ×3、`runs/c1/j1a_smoke.stats.out.json`、14.3 最后一行的输出 | ASCII JSON、文本 | 不含 | 回传 |
+| 冒烟（W1-1217-03 改，见 14.3）：单测项数与跳过数；`runs/c1/j1a_smoke40.bm25_check.<数据集>.txt` ×3（只回传 `n`、`n_mismatch`、`gold_in_top5_rate` 与延迟）、`runs/c1/j1a_smoke40.check_index.<数据集>.json` ×3；`runs/c1/j1a_smoke40/prep.*.summary.json` ×3、`runs/c1/j1a_smoke40.prep.*.out.json` ×3 与 `.stderr.log` 末 50 行；14.3 (a) 第 4 步的三行输出；`runs/c1/j1a_smoke40/run.*.out.json` ×3、`runs/c1/j1a_smoke40.stats.out.json`、14.3 (b) 最后一行的输出 | ASCII JSON、文本 | 不含 | 回传 |
 | 正式：`runs/c1/j1a/run.*.out.json` ×24、`.stderr.log` 末 50 行 | ASCII JSON、文本 | 不含 | 回传 |
 | `runs/c1/j1a/j1.summary.json`、6 个 `j1.*.numeric.jsonl`、`runs/c1/j1a.stats.stderr.log` 末 50 行 | ASCII JSON、JSON Lines、文本 | 不含（题号与数值） | 回传 |
 | `gpu_mem.j1a.csv` | CSV | 不含 | 每卡最大值与实际每卡进程数 |
 | `*.failed.json`（若有） | JSON | 有报错与调用栈，可能含路径 | 只抄报错一行，删去路径 |
-| `prep.*.jsonl`、`run.*.jsonl`（`runs/c1/j1a/` 与 `runs/c1/j1a_smoke/`） | — | 含段落正文与生成文字 | **不回传**，留在执行环境（J1b 要用） |
+| `prep.*.jsonl`、`run.*.jsonl`（`runs/c1/j1a/`、`runs/c1/j1a_smoke40/` 与 `runs/c1/j1a_smoke/`） | — | 含段落正文与生成文字 | **不回传**，留在执行环境（J1b 要用） |
 
 另在回传正文里写明：用了哪三个端口；各步的墙钟（接口核对、prep、冒烟、正式、stats）与 GPU 小时；实际每卡进程数；保活训练暂停与恢复的时间；每一步通过或不通过、遇到的问题。
