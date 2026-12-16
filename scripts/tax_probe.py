@@ -25,8 +25,16 @@
   j1.summary.json                                   计数、准确率、τ、ρ、自助区间、判据与判定（纯 ASCII）
   j1.<数据集>.<骨干>.numeric.jsonl                   每题一行，只有题号与数值（回传用）
 退出码：0 正常（含遇到停止文件后停下）；1 运行中出错（已写的保留，报错写入 *.failed.json）；2 参数或输入有误
-（在加载模型之前退出，标准输出为 {"status": "error", ...}）；3 prep 的停止检查不通过（run 拒绝运行）。
+（在加载模型之前退出，标准输出为 {"status": "error", ...}）；3 prep 的停止检查不通过（run 拒绝运行），或 C1 的语料与
+接口核对不通过（不写文件，标准输出为 {"status": "check_failed", ...}）。
 --dry-run：不加载模型、不检索、不扫语料、不写文件，只检查输入并打印摘要（stats 照常计算、不写文件）。
+
+J1a（指南第 14 节，W1-1217-02；S1 下只测 H1）：
+  prep 加 --corpus-by-dataset <C1 的语料根> 与 --arm-set h1，每次只做一个数据集（STEPRAG_INDEX_URL 设为该数据集的
+  C1 接口）。② 的难负例取自该数据集 C1 库的 BM25 前 100，③ 的随机段从同一个库里抽（行数、SHA-256 与建库记录核对）；
+  BM25 返回的每个段号都要在本库里、正文逐字相同，否则不写文件、以退出码 3 停下。--arm-set h1 只读 c1、c2、c3、c4、
+  rbm25 五个臂（K1 的 k1、rs、iso、sc 不跑）；run 与 stats 从 prep 的摘要读臂的集合，不另给参数；stats 只判 T1-1 至
+  T1-3（k1probe.stats.h1_checks），判定为 h1_pass 或 h1_fail。不给这两个参数时，行为与第 11.4 节相同。
 """
 from __future__ import annotations
 
@@ -50,6 +58,7 @@ sys.path.insert(0, HERE)
 import bka_probe as bka  # noqa: E402
 from k1probe import bm25local, chains as ch, data as kd, stats as st, voting as vt  # noqa: E402
 from k1probe.batchgen import SamplingHFSession, batch_generate  # noqa: E402
+from n2probe import c1 as c1m, corpus as cp  # noqa: E402
 from steprag.config import ANSWER_MARKER, ENV_INDEX_URL, ENV_MODEL_DIR, get_env  # noqa: E402
 from steprag.io_utils import QidListError, done_ids, read_qid_list  # noqa: E402
 from steprag.lm import load_hf  # noqa: E402
@@ -74,6 +83,24 @@ ENV_CORPUS_DIR = "STEPRAG_CORPUS_DIR"
 InputError = bka.InputError
 VOTE_ARMS = ("k1", "rs", "iso", "sc")
 SINGLE_ARMS = ("c1", "c2", "c3", "c4", "rbm25")
+ARM_SETS = ("all", "h1")     # all：第 11.4 节的九个臂；h1：第 14 节 J1a，只有五个单读臂（= st.H1_ARMS）
+SETTING_WIKI18, SETTING_C1 = "wiki18", "C1"
+
+
+class CheckError(Exception):
+    """C1 的语料或接口核对不通过（第 14.2 节）：不写文件，以退出码 3 停下，标准输出带核对结果。"""
+
+    def __init__(self, msg: str, details: dict):
+        super().__init__(msg)
+        self.details = details
+
+
+def arm_set_of(summ: dict) -> str:
+    """prep 摘要里登记的臂的集合（旧摘要没有这一项，即第 11.4 节的 all）。"""
+    a = summ.get("arm_set", "all")
+    if a not in ARM_SETS:
+        raise InputError(f"prep 摘要的 arm_set 为 {a!r}，不认识（应为 {' / '.join(ARM_SETS)}）：停止并报告")
+    return a
 
 
 def log(msg: str) -> None:
@@ -270,6 +297,40 @@ def scan_corpus(path: str, wanted: Dict[int, None], expected: Optional[int] = No
     return got
 
 
+def scan_c1(files: Sequence[str], wanted: Dict[int, None], ids: set) -> Tuple[Dict[int, str], Dict[str, str], int]:
+    """C1（第 14.2 节）：扫一遍本数据集的库。返回（wanted 行号 → 正文，ids 中的段号 → 正文摘要，总段数）。
+    行号规则与 scan_corpus 相同（从 0 起，跨文件连续，空行不计）；正文摘要同 n2probe.c1.digest（只用于逐字比对）。"""
+    texts: Dict[int, str] = {}
+    digests: Dict[str, str] = {}
+    n = 0
+    try:
+        for _, _, line in cp.iter_lines(files):
+            pid, contents = cp.parse_line(line, n)
+            if n in wanted:
+                texts[n] = contents
+            if pid in ids:
+                digests[pid] = c1m.digest(contents)
+            n += 1
+    except cp.CorpusError as e:
+        raise InputError(f"C1 语料读不了：{e}") from e
+    return texts, digests, n
+
+
+def c1_inputs(args, dss: Sequence[str]) -> dict:
+    """C1（第 14.2 节）：读并核对建库记录与语料文件（不扫描）。每次只做一个数据集。"""
+    if args.corpus:
+        raise InputError("--corpus-by-dataset 与 --corpus 不能同时给（C1 的 ③ 从本数据集的 C1 库里抽，第 14.2 节）")
+    if len(dss) != 1:
+        raise InputError("C1：prep 每次只做一个数据集（--datasets 只给一个；STEPRAG_INDEX_URL 按数据集设，第 14.2 节）")
+    ds = dss[0]
+    try:
+        rec = c1m.read_record(args.corpus_by_dataset, ds)
+        files = c1m.corpus_files_checked(args.corpus_by_dataset, ds)
+    except c1m.C1Error as e:
+        raise InputError(str(e)) from e
+    return {"dataset": ds, "files": files, "lines": int(rec["corpus"]["lines"]), "sha256": rec["corpus"]["sha256"]}
+
+
 def gold_text(title: str, text: str) -> str:
     return f'"{title}"\n{text}'
 
@@ -359,6 +420,12 @@ def load_probe_rows(args, ds: str, qids: Sequence[str]) -> Dict[str, dict]:
     return rows
 
 
+def _words_mean(recs: Sequence[dict], key: str) -> Optional[float]:
+    """只报告：负例段的平均词数（key 为 c2 或 c3；c3 的金标位置与 c2 相同），用来看 ② ③ 的长度是否相当。"""
+    ws = [len(r[key][i].split()) for r in recs for i, g in enumerate(r["c2_gold"]) if not g]
+    return (sum(ws) / len(ws)) if ws else None
+
+
 def stage_prep(args) -> int:
     dss = list(dict.fromkeys(args.datasets))
     for ds in dss:
@@ -366,12 +433,19 @@ def stage_prep(args) -> int:
             p = os.path.join(args.out_dir, f"prep.{ds}{ext}")
             if os.path.exists(p) and not args.dry_run:
                 raise InputError(f"{os.path.basename(p)} 已存在：不覆盖（换 --out-dir）")
+    setting = SETTING_C1 if args.corpus_by_dataset else SETTING_WIKI18
     index_url = get_env(ENV_INDEX_URL)
-    corpus = args.corpus or get_env(ENV_CORPUS_DIR)
     if not index_url:
-        raise InputError(f"缺少环境变量 {ENV_INDEX_URL}（检索接口，见指南第 4 节）")
-    if not corpus or not os.path.exists(corpus):
-        raise InputError(f"缺少语料：设 {ENV_CORPUS_DIR}（wiki-18 的 JsonCollection 目录）或 --corpus")
+        raise InputError(f"缺少环境变量 {ENV_INDEX_URL}（检索接口，见指南第 4 节；C1 为该数据集的接口，第 14.2 节）")
+    c1in, corpus = None, None
+    if setting == SETTING_C1:
+        c1in = c1_inputs(args, dss)
+    else:
+        corpus = args.corpus or get_env(ENV_CORPUS_DIR)
+        if not corpus or not os.path.exists(corpus):
+            raise InputError(f"缺少语料：设 {ENV_CORPUS_DIR}（wiki-18 的 JsonCollection 目录）或 --corpus")
+    n_lines = c1in["lines"] if c1in else CORPUS_LINES
+    tag = {"setting": setting, "arm_set": args.arm_set, "guide": "14.2" if setting == SETTING_C1 else "11.4"}
     plan = {}
     for ds in dss:
         full = probe_qids_checked(args, ds)
@@ -389,11 +463,20 @@ def stage_prep(args) -> int:
                               "gold": kd.gold_paragraphs(row, ds, q)})
         except kd.StructureError as e:
             raise InputError(str(e)) from e
+        if len(full) * RAND_OVERSAMPLE > n_lines:
+            raise InputError(f"{ds}：语料只有 {n_lines} 段，不够每题预抽 {RAND_OVERSAMPLE} 段随机段（{len(full)} 题）："
+                             "停止并报告")
         plan[ds] = (full, items)
     if args.dry_run:
-        print(bka.dump_ascii({"status": "dry_run", "stage": "prep", "datasets": dss,
-                              "n_questions": {ds: len(plan[ds][1]) for ds in dss},
-                              "n_gold_paragraphs": {ds: dict(Counter(len(x["gold"]) for x in plan[ds][1])) for ds in dss}}))
+        out = {"status": "dry_run", "stage": "prep", "datasets": dss, **tag,
+               "n_questions": {ds: len(plan[ds][1]) for ds in dss},
+               "n_gold_paragraphs": {ds: dict(Counter(len(x["gold"]) for x in plan[ds][1])) for ds in dss}}
+        if args.arm_set == "h1":
+            out["rows_per_question"] = len(SINGLE_ARMS)
+        if c1in:
+            out["c1_corpus"] = {"dataset": c1in["dataset"], "file": os.path.basename(c1in["files"][0]),
+                                "lines_expected": c1in["lines"], "sha256_expected": c1in["sha256"]}
+        print(bka.dump_ascii(out))
         return EXIT_OK
     retriever = HttpBM25Retriever(index_url, args.text_field, args.title_field)
     wanted: Dict[int, None] = {}
@@ -401,7 +484,7 @@ def stage_prep(args) -> int:
     for ds in dss:
         full, items = plan[ds]
         rng = random.Random(seed_of("rand", ds, "corpus"))
-        lines = rng.sample(range(CORPUS_LINES), len(full) * RAND_OVERSAMPLE)
+        lines = rng.sample(range(n_lines), len(full) * RAND_OVERSAMPLE)
         for x in items:
             mine = lines[x["pos"] * RAND_OVERSAMPLE:(x["pos"] + 1) * RAND_OVERSAMPLE]
             assign[(ds, x["pos"])] = mine
@@ -413,7 +496,25 @@ def stage_prep(args) -> int:
         for x in plan[ds][1]:
             hits[(ds, x["pos"])] = [(p.pid, p.text) for p in retriever.search(x["question"], BM25_DEPTH)]
     log(f"BM25：{len(hits)} 题，{time.time() - t0:.0f} 秒；开始扫语料")
-    texts = scan_corpus(corpus, wanted)
+    checks = {}
+    if c1in:
+        ids = {pid for hs in hits.values() for pid, _ in hs}
+        texts, digests, n_seen = scan_c1(c1in["files"], wanted, ids)
+        sha = kd.sha256_file(c1in["files"][0])
+        all_hits = [(pid, t) for hs in hits.values() for pid, t in hs]
+        foreign = [pid for pid, _ in all_hits if pid not in digests]
+        mismatch = sum(1 for pid, t in all_hits if pid in digests and digests[pid] != c1m.digest(t))
+        checks = {"corpus_check": {"file": os.path.basename(c1in["files"][0]), "n_lines": n_seen,
+                                   "expected": c1in["lines"], "lines_ok": n_seen == c1in["lines"],
+                                   "sha256_ok": sha == c1in["sha256"]},
+                  "index_check": {"n_hits": len(all_hits), "n_not_in_corpus": len(foreign), "n_text_mismatch": mismatch,
+                                  "first_ids_not_in_corpus": foreign[:c1m.SHOW],
+                                  "ok": bool(all_hits) and not foreign and mismatch == 0}}
+        cc = checks["corpus_check"]
+        if not (cc["lines_ok"] and cc["sha256_ok"] and checks["index_check"]["ok"]):
+            raise CheckError("C1：语料或接口核对不通过（第 14.2 节）：没有写文件，停下回报", checks)
+    else:
+        texts = scan_corpus(corpus, wanted)
     stops = []
     for ds in dss:
         recs, skipped = [], Counter()
@@ -435,7 +536,8 @@ def stage_prep(args) -> int:
                 "n_with_anchor": sum(1 for r in recs if r["n_anchors"] > 0),
                 "n_with_chain": sum(1 for r in recs if r["k1"]), "n_overflow": sum(1 for r in recs if r["overflow"]),
                 "mean_chains": (sum(len(r["k1"]) for r in recs) / len(recs)) if recs else None,
-                "n_gold_chain_selected": sum(1 for r in recs if gold_chain_selected(r))}
+                "n_gold_chain_selected": sum(1 for r in recs if gold_chain_selected(r)), **tag, **checks,
+                "neg_words_mean_only_report": {"hard_c2": _words_mean(recs, "c2"), "random_c3": _words_mean(recs, "c3")}}
         bka.write_atomic(os.path.join(args.out_dir, f"prep.{ds}.jsonl"),
                          "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs))
         bka.write_atomic(os.path.join(args.out_dir, f"prep.{ds}.summary.json"), bka.dump_ascii(summ))
@@ -466,24 +568,29 @@ def read_prep(out_dir: str, ds: str) -> Tuple[List[dict], dict]:
 
 
 # ================================================================ run（第 11.4 节 (e)）
-def build_rows(p: dict) -> List[dict]:
-    """一题的全部读取：[{arm, j, texts, temp, seed}]。顺序固定。"""
+def build_rows(p: dict, arm_set: str = "all") -> List[dict]:
+    """一题的全部读取：[{arm, j, texts, temp, seed}]。顺序固定。arm_set 为 h1（第 14 节 J1a）时只有前五行。"""
     c2 = p["c2"]
     rows = [{"arm": "c1", "j": 0, "texts": p["c1"]}, {"arm": "c2", "j": 0, "texts": c2},
             {"arm": "c3", "j": 0, "texts": p["c3"]}, {"arm": "c4", "j": 0, "texts": p["c4"]},
             {"arm": "rbm25", "j": 0, "texts": [c2[i] for i in p["rbm25_order"]]}]
-    rows += [{"arm": "k1", "j": j, "texts": [c2[i] for i in c["idx"]]} for j, c in enumerate(p["k1"])]
-    rows += [{"arm": "rs", "j": j, "texts": [c2[i] for i in s["idx"]]} for j, s in enumerate(p["rs"])]
-    rows += [{"arm": "iso", "j": i, "texts": [c2[i]]} for i in range(len(c2))]
-    rows += [{"arm": "sc", "j": j, "texts": c2, "temp": SC_TEMPERATURE, "seed": s} for j, s in enumerate(p["sc_seeds"])]
+    if arm_set == "all":
+        rows += [{"arm": "k1", "j": j, "texts": [c2[i] for i in c["idx"]]} for j, c in enumerate(p["k1"])]
+        rows += [{"arm": "rs", "j": j, "texts": [c2[i] for i in s["idx"]]} for j, s in enumerate(p["rs"])]
+        rows += [{"arm": "iso", "j": i, "texts": [c2[i]]} for i in range(len(c2))]
+        rows += [{"arm": "sc", "j": j, "texts": c2, "temp": SC_TEMPERATURE, "seed": s}
+                 for j, s in enumerate(p["sc_seeds"])]
+    elif arm_set != "h1":
+        raise InputError(f"不认识的 arm_set：{arm_set!r}")
     for r in rows:
         r.setdefault("temp", 0.0)
         r.setdefault("seed", 0)
     return rows
 
 
-def run_question(p: dict, *, backbone: str, model: str, demo: str, sess, tok, row_chunk: int, mem=None) -> dict:
-    rows = build_rows(p)
+def run_question(p: dict, *, backbone: str, model: str, demo: str, sess, tok, row_chunk: int, mem=None,
+                 arm_set: str = "all") -> dict:
+    rows = build_rows(p, arm_set)
     prompts = [tok.encode_pieces(context_pieces(demo, r["texts"], p["question"])) for r in rows]
     if mem:
         mem[0]()
@@ -494,7 +601,7 @@ def run_question(p: dict, *, backbone: str, model: str, demo: str, sess, tok, ro
     sess.sync()
     return {"dataset": p["dataset"], "backbone": backbone, "model": model, "qid": p["qid"],
             "rows": [{"arm": r["arm"], "j": r["j"], "text": o.text, "stop": o.stop_reason, "finalized": o.finalized,
-                      "n_tokens": o.n_tokens} for r, o in zip(rows, outs)],
+                      "n_tokens": o.n_tokens, "n_prompt": len(x)} for r, o, x in zip(rows, outs, prompts)],
             "n_prompt_tokens": sum(len(x) for x in prompts), "seconds": time.perf_counter() - t0,
             "gpu_peak_gib": mem[1]() if mem else None}
 
@@ -503,6 +610,7 @@ def stage_run(args) -> int:
     ds, bb = args.dataset, args.backbone
     shard = bka.parse_shard(args.shard)
     recs, summ = read_prep(args.out_dir, ds)
+    arm_set = arm_set_of(summ)
     if summ.get("stop"):
         raise InputError(f"prep.{ds} 的停止检查不通过（skip_share = {summ.get('skip_share')}）：run 拒绝运行")
     if (summ.get("first") or None) != (args.first or None):
@@ -519,11 +627,12 @@ def stage_run(args) -> int:
     mine = bka.shard_select(recs, shard)
     skip = done_ids(out) if args.resume else set()
     todo = [r for r in mine if r["qid"] not in skip]
-    n_rows = [len(build_rows(r)) for r in todo]
+    n_rows = [len(build_rows(r, arm_set)) for r in todo]
     info = {"stage": "run", "dataset": ds, "backbone": bb, "model": bka.model_name(mdir),
             "shard": f"{shard[0]}/{shard[1]}", "n_prep": len(recs), "n_shard": len(mine), "n_todo": len(todo),
             "n_rows_total": sum(n_rows), "rows_per_question_mean": (sum(n_rows) / len(n_rows)) if n_rows else None,
-            "row_chunk": args.row_chunk, "out": os.path.basename(out)}
+            "row_chunk": args.row_chunk, "out": os.path.basename(out), "arm_set": arm_set,
+            "setting": summ.get("setting", SETTING_WIKI18)}
     if args.dry_run:
         print(bka.dump_ascii(dict(status="dry_run", **info)))
         return EXIT_OK
@@ -535,7 +644,7 @@ def stage_run(args) -> int:
 
     def one(p):
         return run_question(p, backbone=bb, model=bka.model_name(mdir), demo=demo, sess=sess, tok=tok,
-                            row_chunk=args.row_chunk, mem=mem)
+                            row_chunk=args.row_chunk, mem=mem, arm_set=arm_set)
 
     with torch.inference_mode():
         rc, n_done, stopped = bka.run_loop(todo, out, one, args.stop_file, f"run {ds} {bb}")
@@ -569,10 +678,10 @@ def arm_weight(p: dict, arm: str, j: int) -> float:
             "sc": lambda: 1.0}[arm]()
 
 
-def question_result(p: dict, run: dict, ds: str) -> dict:
-    """一个（题, 骨干）：各臂是否答对（四种口径）与诊断量。"""
+def question_result(p: dict, run: dict, ds: str, arm_set: str = "all") -> dict:
+    """一个（题, 骨干）：各臂是否答对（四种口径）与诊断量。arm_set 为 h1 时没有计票臂。"""
     rows = run["rows"]
-    exp = [(r["arm"], r["j"]) for r in build_rows(p)]
+    exp = [(r["arm"], r["j"]) for r in build_rows(p, arm_set)]
     got = [(r["arm"], r["j"]) for r in rows]
     if got != exp:
         raise InputError(f"run 题 {p['qid']} 的行与 prep 的计划不一致（{len(got)} 行，应为 {len(exp)}）：停止并报告")
@@ -583,9 +692,11 @@ def question_result(p: dict, run: dict, ds: str) -> dict:
     c2_text = by["c2"][0]["text"]
     norm_c2 = [normalize_answer(t) for t in p["c2"]]
     res = {a: _score(by[a][0]["text"], golds, ds) for a in SINGLE_ARMS}
+    vote_arms = VOTE_ARMS if arm_set == "all" else ()
     diag = {"m": len(p["k1"]), "n_iso": len(p["c2"]), "n_anchors": p["n_anchors"], "overflow": bool(p["overflow"]),
-            "gold_chain_selected": gold_chain_selected(p)}
-    for a in VOTE_ARMS:
+            "gold_chain_selected": gold_chain_selected(p),
+            "n_prompt": {a: by[a][0].get("n_prompt") for a in SINGLE_ARMS}}      # 只报告：各单读臂的提示长度
+    for a in vote_arms:
         rs_ = by.get(a, [])
         votes = []
         for r in rs_:
@@ -607,8 +718,8 @@ def question_result(p: dict, run: dict, ds: str) -> dict:
                 pk = vt.decide(votes, tau=t)
                 res[f"k1_tau{t}"] = _score(rs_[pk]["text"] if pk is not None else c2_text, golds, ds)
     diag["marker_multi"] = {a: sum(1 for r in by.get(a, []) if r["text"].count(ANSWER_MARKER) >= 2)
-                            for a in SINGLE_ARMS + VOTE_ARMS}
-    diag["n_rows"] = {a: len(by.get(a, [])) for a in SINGLE_ARMS + VOTE_ARMS}
+                            for a in SINGLE_ARMS + vote_arms}
+    diag["n_rows"] = {a: len(by.get(a, [])) for a in SINGLE_ARMS + vote_arms}
     return {"res": res, "diag": diag}
 
 
@@ -620,8 +731,16 @@ def stage_stats(args) -> int:
         raise InputError("j1.summary.json 已存在：不覆盖（第 0 阶段只完整运行一次；查看请加 --dry-run）")
     strata, exports, cells, incomplete, all_res = {}, {}, [], [], []
     prep_first = set()
+    preps = {ds: read_prep(args.out_dir, ds) for ds in dss}
+    arm_sets = {arm_set_of(s) for _, s in preps.values()}
+    settings = {s.get("setting", SETTING_WIKI18) for _, s in preps.values()}
+    if len(arm_sets) != 1 or len(settings) != 1:
+        raise InputError(f"各数据集的 prep 登记的 arm_set {sorted(arm_sets)} 或 setting {sorted(settings)} 不一致："
+                         "不能合在一起判定，停止并报告")
+    arm_set, setting = arm_sets.pop(), settings.pop()
+    arms = st.ARMS if arm_set == "all" else st.H1_ARMS
     for ds in dss:
-        recs, summ = read_prep(args.out_dir, ds)
+        recs, summ = preps[ds]
         prep_first.add(summ.get("first"))
         if summ.get("stop"):
             incomplete.append(f"{ds} prep stop")
@@ -640,58 +759,77 @@ def stage_stats(args) -> int:
             for bb in bbs:
                 if p["qid"] not in runs[bb]:
                     continue
-                qr = question_result(p, runs[bb][p["qid"]], ds)
+                qr = question_result(p, runs[bb][p["qid"]], ds, arm_set)
                 per_bb.append(qr["res"])
                 all_res.append((ds, bb, qr))
                 exports.setdefault((ds, bb), []).append({"qid": p["qid"], "n_gold": p["n_gold"], **qr["diag"],
-                                                         **{a: qr["res"][a] for a in st.ARMS}})
+                                                         **{a: qr["res"][a] for a in arms}})
             if per_bb:
-                units.append(st.unit_sums(per_bb))
+                units.append(st.unit_sums(per_bb, arms=arms))
         strata[ds] = units
     full = (args.first is None and set(dss) == set(DATASETS) and set(bbs) == set(BACKBONES) and not incomplete
             and prep_first == {None} and args.boot == st.BOOT_B)
     n_all, sums_all = st.aggregate([u for s in strata.values() for u in s])
-    blocks = {m: st.block(n_all, sums_all, m) for m in st.DIRECTION_METRICS}
+    blocks = {m: st.block(n_all, sums_all, m, arms) for m in st.DIRECTION_METRICS}
     for ds in dss:
         n, s = st.aggregate(strata[ds])
-        cells.append({"dataset": ds, "n_pairs": n, "em": st.block(n, s, "em"), "contain": st.block(n, s, "contain")})
+        cells.append({"dataset": ds, "n_pairs": n, "em": st.block(n, s, "em", arms),
+                      "contain": st.block(n, s, "contain", arms)})
     per_bb = {}
     for bb in bbs:
         rows = [qr["res"] for d, b, qr in all_res if b == bb]
-        n, s = st.unit_sums(rows) if rows else (0, {})
-        per_bb[bb] = {"n": n, "em": st.block(n, s, "em"), "contain": st.block(n, s, "contain")}
-    boot = st.bootstrap(strata, "em", B=args.boot) if n_all else {}
-    k1_lo = boot.get("rho_k1", {}).get("lo") if boot else None
-    checks = st.t1_checks(blocks["em"], blocks["contain"], k1_lo)
+        n, s = st.unit_sums(rows, arms=arms) if rows else (0, {})
+        per_bb[bb] = {"n": n, "em": st.block(n, s, "em", arms), "contain": st.block(n, s, "contain", arms)}
+    if arm_set == "all":
+        boot = st.bootstrap(strata, "em", B=args.boot) if n_all else {}
+        k1_lo = boot.get("rho_k1", {}).get("lo") if boot else None
+        checks = st.t1_checks(blocks["em"], blocks["contain"], k1_lo)
+    else:
+        boot = st.bootstrap(strata, "em", keys=st.H1_BOOT_KEYS, B=args.boot, arms=arms) if n_all else {}
+        checks = st.h1_checks(blocks["em"], blocks["contain"])
     consistent = st.direction_consistent(blocks)
     if not full:
         verdict = {"verdict": "not_evaluated", "reason": "partial run (--first, a subset, incomplete run, or prep stop)"}
     elif not consistent:
         verdict = {"verdict": "implementation_check_failed", "reason": "tau has opposite signs across scoring conventions"}
     else:
-        verdict = st.t1_verdict(checks)
+        verdict = st.t1_verdict(checks) if arm_set == "all" else st.h1_verdict(checks)
+    vote_arms = VOTE_ARMS if arm_set == "all" else ()
     diag = {"n_pairs": n_all}
     if all_res:
         tot = len(all_res)
-        for a in VOTE_ARMS:
+        for a in vote_arms:
             diag[f"{a}_fallback_share"] = sum(1 for _, _, q in all_res if q["diag"][f"{a}_fallback"]) / tot
         diag["anchor_found_share"] = sum(1 for _, _, q in all_res if q["diag"]["n_anchors"] > 0) / tot
         diag["gold_chain_selected_share"] = sum(1 for _, _, q in all_res if q["diag"]["gold_chain_selected"]) / tot
         diag["mean_chains"] = sum(q["diag"]["m"] for _, _, q in all_res) / tot
         mm = {}
-        for a in SINGLE_ARMS + VOTE_ARMS:
+        for a in SINGLE_ARMS + vote_arms:
             rows_a = sum(q["diag"]["n_rows"][a] for _, _, q in all_res)
             multi = sum(q["diag"]["marker_multi"][a] for _, _, q in all_res)
             mm[a] = {"share": multi / rows_a if rows_a else None, "flag": bool(rows_a) and multi / rows_a > MARKER_MULTI_REPORT}
         diag["marker_multi"] = mm
-        diag["k1_tau_report_em"] = {str(t): 100.0 * sum(q["res"][f"k1_tau{t}"]["em"] for _, _, q in all_res) / tot
-                                    for t in TAU_REPORT}
-    summary = {"status": "ok", "stage": "stats", "guide": "11.4", "datasets": dss, "backbones": bbs, "full_run": full,
-               "first": args.first, "thresholds": {"tax_min_pp": st.TAX_MIN_PP, "pos_max_recovery": st.POS_MAX_RECOVERY,
-                                                   "len_max_share": st.LEN_MAX_SHARE, "k1_min_rho": st.K1_MIN_RHO,
-                                                   "k1_min_rho_lower": st.K1_MIN_RHO_LOWER,
-                                                   "k1_min_margin": st.K1_MIN_MARGIN, "eps": st.EPS,
-                                                   "vote_tau": vt.TAU, "vote_delta": vt.DELTA, "boot_B": args.boot},
+        if arm_set == "all":
+            diag["k1_tau_report_em"] = {str(t): 100.0 * sum(q["res"][f"k1_tau{t}"]["em"] for _, _, q in all_res) / tot
+                                        for t in TAU_REPORT}
+        lens = {}
+        for d in dss:                                     # 只报告：各单读臂的平均提示长度（看 ② ③ 是否等长）
+            qs = [q for dd, _, q in all_res if dd == d]
+            lens[d] = {}
+            for a in SINGLE_ARMS:
+                xs = [q["diag"]["n_prompt"][a] for q in qs if q["diag"]["n_prompt"].get(a) is not None]
+                lens[d][a] = (sum(xs) / len(xs)) if xs else None
+        diag["prompt_tokens_mean_by_dataset"] = lens
+    thresholds = {"tax_min_pp": st.TAX_MIN_PP, "pos_max_recovery": st.POS_MAX_RECOVERY, "len_max_share": st.LEN_MAX_SHARE}
+    if arm_set == "all":
+        thresholds.update(k1_min_rho=st.K1_MIN_RHO, k1_min_rho_lower=st.K1_MIN_RHO_LOWER, k1_min_margin=st.K1_MIN_MARGIN)
+    thresholds["eps"] = st.EPS
+    if arm_set == "all":
+        thresholds.update(vote_tau=vt.TAU, vote_delta=vt.DELTA)
+    thresholds["boot_B"] = args.boot
+    summary = {"status": "ok", "stage": "stats", "guide": "11.4" if arm_set == "all" else "14.5", "setting": setting,
+               "arm_set": arm_set, "datasets": dss, "backbones": bbs, "full_run": full,
+               "first": args.first, "thresholds": thresholds,
                "merged": blocks, "bootstrap_em": boot, "checks": checks, "direction_consistent": consistent,
                "verdict": verdict, "per_dataset": cells, "per_backbone": per_bb, "report_only": diag,
                "incomplete": incomplete}
@@ -727,6 +865,11 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.add_argument("--datasets", nargs="+", choices=DATASETS, default=list(DATASETS))
     p.add_argument("--corpus", default=None, help=f"wiki-18 语料目录或文件；默认 ${ENV_CORPUS_DIR}")
+    p.add_argument("--corpus-by-dataset", default=None,
+                   help="C1（第 14.2 节）：C1 的语料根（$STEPRAG_C1_DIR/corpus，内有 <数据集>/corpus.jsonl 与 "
+                        "<数据集>.build.json）；② ③ 都取自本数据集的 C1 库；每次只做一个数据集")
+    p.add_argument("--arm-set", choices=ARM_SETS, default="all",
+                   help="all：第 11.4 节的九个臂；h1：第 14 节 J1a，只读 c1、c2、c3、c4、rbm25（记入 prep 摘要，run 与 stats 照此）")
     p.add_argument("--text-field", default="txt")
     p.add_argument("--title-field", default="title")
 
@@ -760,6 +903,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"status": "error", "stage": args.stage, "error": str(e)}, ensure_ascii=True))
         log(f"输入有误：{e}")
         return EXIT_INPUT
+    except CheckError as e:
+        print(bka.dump_ascii({"status": "check_failed", "stage": args.stage, "error": str(e), **e.details}))
+        log(f"核对不通过：{e}")
+        return EXIT_STOP
 
 
 if __name__ == "__main__":
