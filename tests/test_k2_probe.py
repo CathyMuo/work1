@@ -450,15 +450,15 @@ class TestSmokeAndResume(Base):
         sc = load_lines(os.path.join(self.out, f"sc.{DATASETS[0]}.{BACKBONES[0]}.jsonl"))
         self.assertTrue(all(x["k"] == k["k"] and len(x["rows"]) == k["k"] for x in sc))
 
-    def test_sck_stop_line(self):
+    def test_sck_no_time_stop(self):
+        # 不设墙钟或 GPU 小时上限：即使外推值再大，sck 也只报告，不停
         smoke = os.path.join(self.tmp.name, "j1b_smoke")
         self.ok(*self.j("check", "--first", "1", out=smoke))
         for ds in DATASETS:
             for bb in BACKBONES:
                 self.ok(*self.r(ds, bb, "--sc-k", "5", "--first", "1", out=smoke))
-        with mock.patch.object(k2p, "SMOKE_STOP_GPU_H", 0.0):
-            rc, out, _ = self.cli("sck", "--out-dir", smoke)
-        self.assertEqual((rc, json.loads(out)["stop"]), (3, True))
+        rc, out, _ = self.cli("sck", "--out-dir", smoke)
+        self.assertEqual((rc, json.loads(out)["stop"]), (0, False))
 
     def test_stop_file_and_partial_line_resume(self):
         ds, bb = DATASETS[1], BACKBONES[1]

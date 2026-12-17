@@ -22,7 +22,7 @@
   sc_k.json                                           sck 写
   j1b.summary.json、j1b.<数据集>.<骨干>.numeric.jsonl   stats 写（纯 ASCII；numeric 每题一行，只有题号与数值）
 退出码：0 正常（含遇到停止文件后停下）；1 运行中出错（已写的保留，报错写入 *.failed.json）；2 参数或输入有误（在加载
-模型之前退出，标准输出为 {"status": "error", ...}）；3 check 的核对不通过，或 sck 的停止线（外推超过 15 GPU 小时）。
+模型之前退出，标准输出为 {"status": "error", ...}）；3 check 的核对不通过。
 --dry-run：不加载模型、不写文件，只检查输入并打印摘要（fmtstats、sck、stats 照常计算，只是不写文件）。
 四卡布局（格式试跑、冒烟、正式都用，同 14.4）：8 个槽位，每卡 2 个进程，槽位 s 用第 s ÷ 2 号卡；24 个作业 = 3 个数据集
 × 2 个骨干 × 4 片，槽位 s 依次做第 s、s + 8、s + 16 个作业。
@@ -72,7 +72,6 @@ FMT_FIRST = 30                              # 15.4 (c)：k1tune100 每个数据�
 FMT_MUSIQUE_PASSAGES = 10                   # MuSiQue 格式试跑：本题金标段 + 清单中后面各题的金标段，补到 10 段
 FMT_PLAN_MIN, FMT_FORMAT_MIN, FMT_STOP_PLAN = 0.80, 0.90, 0.50
 FMT_ROUNDS = (1, 2)
-SMOKE_STOP_GPU_H = 15.0                     # 冒烟（四卡、每卡 2 个进程，同正式布局）外推超过即停
 ONE_PROC_GIB = 35.0                         # 单进程显存峰值超过即正式运行改为每卡 1 个进程
 N_PAIRS_FULL = 1796                         # J1a 的（题, 骨干）数
 N_RANGE = (19, 21)                          # ② 的段数（金标 2–4 段 + 17 段难负例）
@@ -826,20 +825,17 @@ def stage_sck(args) -> int:
     gpu_h = per_pair * N_PAIRS_FULL / 3600.0
     gpu_h_k = (per_pair + (k - SC_K0) * (t_sc or 0.0) / SC_K0) * N_PAIRS_FULL / 3600.0
     peak = max(peaks) if peaks else None
-    stop = gpu_h_k > SMOKE_STOP_GPU_H + EPS
+    stop = False  # 不设时间或 GPU 小时上限：外推值只报告，不影响运行
     res = {"status": "stop" if stop else "ok", "stage": "sck", "guide": "15.5b", "task": TASK,
            "n_pairs": n, "seconds_per_pair": per_pair, "gpu_hours_extrapolated_k5": gpu_h,
            "gpu_hours_extrapolated_with_k": gpu_h_k, "gpu_peak_gib_single_process": peak,
            "seconds_per_pair_by_arm": per_arm, "T_k2_seconds": t_k2, "T_sc5_seconds": t_sc,
            "C_k2_tokens": c_k2, "C_sc5_tokens": c_sc, "k_by_time": k_time, "k_by_tokens": k_tok, "k": k,
-           "stop": stop, "stop_line_gpu_hours": SMOKE_STOP_GPU_H,
+           "stop": stop,
            "one_process_per_gpu": peak is not None and peak > ONE_PROC_GIB + EPS, "one_process_line_gib": ONE_PROC_GIB}
     if not args.dry_run:
         bka.write_atomic(path, bka.dump_ascii(res))
     print(bka.dump_ascii(res))
-    if stop:
-        log(f"冒烟外推 {gpu_h_k:.2f} GPU 小时，超过 {SMOKE_STOP_GPU_H}：停下回报 A，不进正式运行")
-        return EXIT_STOP
     return EXIT_OK
 
 
