@@ -1550,7 +1550,7 @@ python scripts/tax_probe.py stats --out-dir runs/c1/j1a > runs/c1/j1a.stats.out.
   - `demos/k2_plan.json`、`demos/k2_extract.json` 与登记文件 `demos/k2_demos.sha256.json`；
   - 单测 `tests/test_k2_rules.py`（30 项）与 `tests/test_k2_probe.py`（15 项）。全套 405 项，跳过 3 项（本机没有 torch 与 faiss，是原有的跳过），Python 3.10 与 3.13 都通过，含卫生测试。
 - 实现以本节为准。执行中发现本节与代码不一致，停下回报；不得在执行环境里改代码、示例或规则。
-- 前置条件（全部满足才可以占卡）：
+- 前置条件（SR-RAG 核验已由用户于 2026-12-17 豁免，见 15.11；其余条件仍适用）：
   1. SR-RAG（ACL Findings 2026）：A 补下全文，B 核对没有致命重合。**未核验**：W1-1217-05 时只有 ACL Anthology 的页面与 PDF 链接，没有全文。若有致命重合，J1b 不做，方法线收尾。另一篇 “Query Symbolically or Retrieve Semantically?”（arXiv 2605.27164，EMNLP Findings 2026）已在 W1-1217-05 核对：不致命，只在 (c)“用外部结构做跨页连接”上部分重合，写作时要引用并说明区别（15.10 第 3 条）。
   2. A 提交 W1-1217-05 的改动；执行环境拉取后，单测全部通过（项数与跳过数照实回传）。
   3. 15.1 已做完并回传。它只报告，不决定做不做 J1b（15.10 第 4 条）。
@@ -1992,3 +1992,4 @@ W1-1217-04 列出的六项，用户授权 B 决定。决定与理由如下；报
 - 用户指示：实验若因估计的墙钟或 GPU 小时超限而被停止，是错误的；估计不准时实验应正常跑完。
 - 改动：`scripts/k2_probe.py` 删除 `SMOKE_STOP_GPU_H`；`sck` 的 `stop` 恒为 false，只报告外推值；对应单测改为 `test_sck_no_time_stop`。指南中所有“外推超过 X 即停”“推算超过 X 即停”的条款改为只报告。
 - 保留不变：`runs/STOP` 人工停止文件；格式试跑的计划有效率判据（那是质量判据，不是时间判据）；退出码与核对类停止条件。
+- SR-RAG（ACL Findings 2026）全文核验：用户于 2026-12-17 明确豁免，不再作为占卡的前置条件。豁免的风险是：B 未能核对它是否与 K2 致命重合，结论写作时须注明该项未核验。
