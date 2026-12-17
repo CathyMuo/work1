@@ -1,0 +1,108 @@
+{
+ "note": "K2-mini extraction demos (guide 15.4 (a)); hand-written by B with fictional entities, not taken from any dataset, no model used. Every row passes the span check of k1probe/k2.py.",
+ "isolated": [
+  {
+   "passage": "\"Lorvan Quist\"\nLorvan Quist (12 May 1931 \u2013 3 June 1998) was a Quellish painter. In 1960 he founded the Ostrel Guild, an artists' society in Osterhaun.",
+   "relations": [
+    "founder",
+    "year of birth"
+   ],
+   "rows": [
+    "Ostrel Guild | founder | Lorvan Quist",
+    "Lorvan Quist | year of birth | 1931"
+   ]
+  },
+  {
+   "passage": "\"Glass Orchard\"\nGlass Orchard is a 1974 Quellish drama film directed by Halvard Mintel and starring Oona Teel.",
+   "relations": [
+    "director",
+    "mother"
+   ],
+   "rows": [
+    "Glass Orchard | director | Halvard Mintel"
+   ]
+  },
+  {
+   "passage": "\"Halvard Mintel\"\nHalvard Mintel (born 9 October 1938 in Pellmarsh) is a Quellish film director. He is the son of the singer Aud Mintel.",
+   "relations": [
+    "mother",
+    "place of birth"
+   ],
+   "rows": [
+    "Halvard Mintel | mother | Aud Mintel",
+    "Halvard Mintel | place of birth | Pellmarsh"
+   ]
+  },
+  {
+   "passage": "\"The Hollow Kites\"\nThe Hollow Kites are a folk band from Osterhaun. The band has 5 members and released its first album in 2011.",
+   "relations": [
+    "number of members"
+   ],
+   "rows": [
+    "The Hollow Kites | number of members | 5"
+   ]
+  },
+  {
+   "passage": "\"Copper Summer (novel)\"\nCopper Summer is a 1981 novel by Ina Varga, later adapted as a radio play.",
+   "relations": [
+    "director"
+   ],
+   "rows": [
+    "NONE"
+   ]
+  },
+  {
+   "passage": "\"Copper Summer (film)\"\nCopper Summer is a 1983 film directed by Teodor Brask, based on the novel by Ina Varga.",
+   "relations": [
+    "director",
+    "date of death"
+   ],
+   "rows": [
+    "Copper Summer (film) | director | Teodor Brask"
+   ]
+  }
+ ],
+ "concatenated": [
+  {
+   "passages": [
+    "\"Glass Orchard\"\nGlass Orchard is a 1974 Quellish drama film directed by Halvard Mintel and starring Oona Teel.",
+    "\"Dunmore Static\"\nDunmore Static is a rock band from Tarrow, formed in 2004 by the brothers Ivo and Pim Rask.",
+    "\"Halvard Mintel\"\nHalvard Mintel (born 9 October 1938 in Pellmarsh) is a Quellish film director. He is the son of the singer Aud Mintel."
+   ],
+   "relations": [
+    "director",
+    "mother"
+   ],
+   "rows": [
+    "[1] Glass Orchard | director | Halvard Mintel",
+    "[3] Halvard Mintel | mother | Aud Mintel"
+   ]
+  },
+  {
+   "passages": [
+    "\"Northern Lark\"\nNorthern Lark is a Quellish literary magazine first published in April 1887 in Osterhaun.",
+    "\"Copper Summer (novel)\"\nCopper Summer is a 1981 novel by Ina Varga, later adapted as a radio play.",
+    "\"Pellwood Review\"\nThe Pellwood Review is a quarterly magazine founded in March 1902 by Edda Lunn."
+   ],
+   "relations": [
+    "founding date"
+   ],
+   "rows": [
+    "[1] Northern Lark | founding date | April 1887",
+    "[3] Pellwood Review | founding date | March 1902"
+   ]
+  },
+  {
+   "passages": [
+    "\"Dunmore Static\"\nDunmore Static is a rock band from Tarrow, formed in 2004 by the brothers Ivo and Pim Rask.",
+    "\"The Hollow Kites\"\nThe Hollow Kites are a folk band from Osterhaun. The band has 5 members and released its first album in 2011."
+   ],
+   "relations": [
+    "director"
+   ],
+   "rows": [
+    "NONE"
+   ]
+  }
+ ]
+}

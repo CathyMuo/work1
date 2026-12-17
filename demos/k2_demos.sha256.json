@@ -1,0 +1,7 @@
+{
+ "note": "SHA-256 of the K2-mini demo files and prompt templates (guide 15.4 (a)); registered by B, W1-1217-05. run and stats refuse to proceed when they differ.",
+ "task": "W1-1217-05",
+ "k2_plan.json": "315764fa4cf6c794bbcdac1483cee54d91d35e78785e29067aa4a86ba391fef3",
+ "k2_extract.json": "b09673051d0aba62ab1cbd99544fa7f8fc5e964cfaa7c6b375b381405185fa71",
+ "templates": "1ef0f4e46484fa9f1449fdfc4e3d7dd762d35b98b25d372dde6ebb2dd33a1165"
+}

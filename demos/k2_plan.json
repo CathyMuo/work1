@@ -1,0 +1,185 @@
+{
+ "note": "K2-mini plan demos (guide 15.4 (a)); hand-written by B with fictional entities, not taken from any dataset, no model used.",
+ "datasets": {
+  "2wikimultihopqa": [
+   {
+    "question": "Who is the mother of the director of film Glass Orchard?",
+    "plan": [
+     "#1 = Glass Orchard | director",
+     "#2 = #1 | mother",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Which film came out first, Harbor of Lanterns or The Velvet Mile?",
+    "plan": [
+     "#1 = Harbor of Lanterns | release date",
+     "#2 = The Velvet Mile | release date",
+     "Return: earlier #1 #2"
+    ]
+   },
+   {
+    "question": "Which film has the director who died later, Copper Summer or Winds of Oskarna?",
+    "plan": [
+     "#1 = Copper Summer | director",
+     "#2 = #1 | date of death",
+     "#3 = Winds of Oskarna | director",
+     "#4 = #3 | date of death",
+     "Return: later #2 #4"
+    ]
+   },
+   {
+    "question": "Who is the paternal grandfather of Edrin Valloway?",
+    "plan": [
+     "#1 = Edrin Valloway | father",
+     "#2 = #1 | father",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Where was the composer of film The Brine Road born?",
+    "plan": [
+     "#1 = The Brine Road | composer",
+     "#2 = #1 | place of birth",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Who was born first, Marta Kellison or Oren Bastide?",
+    "plan": [
+     "#1 = Marta Kellison | date of birth",
+     "#2 = Oren Bastide | date of birth",
+     "Return: earlier #1 #2"
+    ]
+   },
+   {
+    "question": "What is the place of birth of the performer of song Paper Comets?",
+    "plan": [
+     "#1 = Paper Comets | performer",
+     "#2 = #1 | place of birth",
+     "Return: #2"
+    ]
+   }
+  ],
+  "hotpotqa": [
+   {
+    "question": "What year was the founder of the Ostrel Guild born?",
+    "plan": [
+     "#1 = Ostrel Guild | founder",
+     "#2 = #1 | year of birth",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Which magazine was started first, Northern Lark or Pellwood Review?",
+    "plan": [
+     "#1 = Northern Lark | founding date",
+     "#2 = Pellwood Review | founding date",
+     "Return: earlier #1 #2"
+    ]
+   },
+   {
+    "question": "The actress who played Ilsa Dorn in Quiet Meridian was born in which city?",
+    "plan": [
+     "#1 = Quiet Meridian | actress who played Ilsa Dorn",
+     "#2 = #1 | city of birth",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Who is older, Tobin Achterberg or Lise Marlow?",
+    "plan": [
+     "#1 = Tobin Achterberg | date of birth",
+     "#2 = Lise Marlow | date of birth",
+     "Return: earlier #1 #2"
+    ]
+   },
+   {
+    "question": "Which band has more members, The Hollow Kites or Dunmore Static?",
+    "plan": [
+     "#1 = The Hollow Kites | number of members",
+     "#2 = Dunmore Static | number of members",
+     "Return: more #1 #2"
+    ]
+   },
+   {
+    "question": "In which county is the town where the Fenwick Ledger is published?",
+    "plan": [
+     "#1 = Fenwick Ledger | town of publication",
+     "#2 = #1 | county",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "What is the nickname of the stadium where the Tarrow Falcons play?",
+    "plan": [
+     "#1 = Tarrow Falcons | home stadium",
+     "#2 = #1 | nickname",
+     "Return: #2"
+    ]
+   }
+  ],
+  "musique": [
+   {
+    "question": "Who is the spouse of the performer of Paper Comets?",
+    "plan": [
+     "#1 = Paper Comets | performer",
+     "#2 = #1 | spouse",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "When was the university attended by the author of The Lantern Ledger founded?",
+    "plan": [
+     "#1 = The Lantern Ledger | author",
+     "#2 = #1 | university attended",
+     "#3 = #2 | year founded",
+     "Return: #3"
+    ]
+   },
+   {
+    "question": "What is the capital of the country where Mount Aldric is located?",
+    "plan": [
+     "#1 = Mount Aldric | country",
+     "#2 = #1 | capital",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Who founded the record label of the debut album of the creator of Tessaly Park?",
+    "plan": [
+     "#1 = Tessaly Park | creator",
+     "#2 = #1 | debut album",
+     "#3 = #2 | record label",
+     "#4 = #3 | founder",
+     "Return: #4"
+    ]
+   },
+   {
+    "question": "What body of water does the river that flows through Varnholt empty into?",
+    "plan": [
+     "#1 = Varnholt | river",
+     "#2 = #1 | mouth",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "Who was the head coach of the team that won the 1987 Ostrel Cup?",
+    "plan": [
+     "#1 = 1987 Ostrel Cup | winner",
+     "#2 = #1 | head coach",
+     "Return: #2"
+    ]
+   },
+   {
+    "question": "What is the official language of the birthplace of Henrike Solvang's father?",
+    "plan": [
+     "#1 = Henrike Solvang | father",
+     "#2 = #1 | place of birth",
+     "#3 = #2 | official language",
+     "Return: #3"
+    ]
+   }
+  ]
+ }
+}

@@ -36,10 +36,23 @@ class GenOut:
     n_tokens: int
 
 
+def _first_stop(text: str, stops: Sequence[str]) -> Optional[str]:
+    """text 中最早出现的停止串（位置相同时取列表里靠前的）；都不出现时为 None。"""
+    best, pos = None, -1
+    for s in stops:
+        i = text.find(s)
+        if i >= 0 and (best is None or i < pos):
+            best, pos = s, i
+    return best
+
+
 def _decode_rows(sess, tok, prompts: Sequence[Sequence[int]], *, max_new: int, final: bool,
-                 temps: Sequence[float], seeds: Sequence[int], salt: int) -> Tuple[List[List[int]], List[str]]:
+                 temps: Sequence[float], seeds: Sequence[int], salt: int,
+                 stop_strings: Optional[Sequence[str]] = None) -> Tuple[List[List[int]], List[str]]:
     """各行一起贪心（或抽样）写，返回（每行写下的 token（不含 EOS）, 每行的停止原因）。
-    final = False：正文规则（停止串截断）；final = True：收尾规则（换行或 "Question:" 截断）。"""
+    final = False：正文规则（停止串截断）；final = True：收尾规则（换行或 "Question:" 截断）。
+    stop_strings（W1-1217-05，J1b 的计划与抽取用）：给出时，正文规则改为在这些停止串中最早出现的那一个之前截断；
+    缺省（None）时只用 STOP_STRING，走原来的代码，逐位不变。"""
     R = len(prompts)
     if hasattr(sess, "set_sampling"):
         sess.set_sampling(list(temps), list(seeds), salt)
@@ -61,7 +74,12 @@ def _decode_rows(sess, tok, prompts: Sequence[Sequence[int]], *, max_new: int, f
                 stop[r], active[r] = "eos", False
                 continue
             ids[r].append(t)
-            if not final:
+            if not final and stop_strings is not None:
+                hit = _first_stop(tok.decode(ids[r]), stop_strings)
+                if hit is not None:
+                    ids[r] = trim_at(tok, ids[r], hit)
+                    stop[r], active[r] = "stop_string", False
+            elif not final:
                 if STOP_STRING in tok.decode(ids[r]):
                     ids[r] = trim_at(tok, ids[r], STOP_STRING)
                     stop[r], active[r] = "stop_string", False
@@ -80,8 +98,15 @@ def _decode_rows(sess, tok, prompts: Sequence[Sequence[int]], *, max_new: int, f
 
 def batch_generate(sess, tok, prompts: Sequence[Sequence[int]], *, temperatures: Optional[Sequence[float]] = None,
                    seeds: Optional[Sequence[int]] = None, max_tokens: int = ANSWER_MAX_TOKENS,
-                   final_tokens: int = FINAL_TOKENS, row_chunk: int = 24) -> List[GenOut]:
-    """对每条提示生成一段回答（规则见文首）。按提示长度排序后每 row_chunk 行一批，结果按输入顺序返回。"""
+                   final_tokens: int = FINAL_TOKENS, row_chunk: int = 24,
+                   stop_strings: Optional[Sequence[str]] = None) -> List[GenOut]:
+    """对每条提示生成一段回答（规则见文首）。按提示长度排序后每 row_chunk 行一批，结果按输入顺序返回。
+    stop_strings 缺省时行为与 W1-1217-05 之前逐位相同（J1a 与第 11.4 节的臂都不传）；J1b 的计划与抽取行传入
+    k1probe.k2 的停止串，并设 final_tokens = 0（不收尾）。收尾阶段的规则不受 stop_strings 影响。"""
+    if stop_strings is not None:
+        stop_strings = tuple(str(x) for x in stop_strings)
+        if not stop_strings or any(not x for x in stop_strings):
+            raise ValueError("停止串不能为空")
     n = len(prompts)
     temps = [0.0] * n if temperatures is None else [float(t) for t in temperatures]
     sds = [0] * n if seeds is None else [int(s) for s in seeds]
@@ -93,7 +118,8 @@ def batch_generate(sess, tok, prompts: Sequence[Sequence[int]], *, temperatures:
     for s in range(0, n, step):
         idx = order[s:s + step]
         body, stops = _decode_rows(sess, tok, [prompts[i] for i in idx], max_new=max_tokens, final=False,
-                                   temps=[temps[i] for i in idx], seeds=[sds[i] for i in idx], salt=0)
+                                   temps=[temps[i] for i in idx], seeds=[sds[i] for i in idx], salt=0,
+                                   stop_strings=stop_strings)
         need = [j for j, ids in enumerate(body) if ANSWER_MARKER not in tok.decode(ids) and final_tokens > 0]
         tails = {}
         if need:
