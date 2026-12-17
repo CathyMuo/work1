@@ -1542,13 +1542,14 @@ python scripts/tax_probe.py stats --out-dir runs/c1/j1a > runs/c1/j1a.stats.out.
 
 - 来由：J1a 判为 `h1_pass`（#23：τ = 9.58 个百分点，ρ(④) = 0.291，随机税占比 0.488）；T0-K2 为 `j1b_eligible`（#21：P(exact_joinable | 非路由) = 519 / 1678 = 0.309）。按 14.6 第 2 行，下一步是 J1b。K2 的查新（W1-1217-04，报告 `reports/J1B_K2_NOVELTY_SPEC_W1-1217-04.md`）没有发现致命重合：DocSage（2603.11798）机理重合，但设定不同；SAG（2606.15971）设定几乎相同，但机理只部分重合。
 - **状态（W1-1217-05）。** 15.10 的六项已经定下：用户授权 B 决定，理由写在 15.10。15.1–15.6 的代码与单测已经写完，等 A 提交：
-  - `scripts/k2_probe.py`：子命令 check、fmt、fmtstats、run、sck、stats；
+  - `scripts/k2_probe.py`：子命令 check、fmt、fmtstats、run、sck、stats（W1-1217-06 另加只报告的 fmtsets）；
   - `scripts/k2_t0_sens.py`：15.1；
   - `k1probe/k2.py`：计划文法、抽取行、跨度核验、连接、算子、提示模板与示例的读法；
   - `k1probe/k2stats.py`：margin、自助法、T2 判据与判定、sc 的 k；
   - `k1probe/batchgen.py`：加可选的停止串参数，不给时与原来逐位相同；
   - `demos/k2_plan.json`、`demos/k2_extract.json` 与登记文件 `demos/k2_demos.sha256.json`；
   - 单测 `tests/test_k2_rules.py`（30 项）与 `tests/test_k2_probe.py`（15 项）。全套 405 项，跳过 3 项（本机没有 torch 与 faiss，是原有的跳过），Python 3.10 与 3.13 都通过，含卫生测试。
+- **状态（W1-1217-06）。** 格式试跑第 1 轮判 `revise`（#24）。按 15.4 (c) 只依据第 1 轮的格式计数改了一次：计划指令 `PLAN_HEAD` 与计划示例（2Wiki、HotpotQA 各加 1 条），抽取侧不改；新的 SHA-256 与改动理由登记在 15.4 (d)。另加只报告的子命令 `fmtsets`（15.4 (e)，CPU）与 1 项单测：全套 406 项，跳过 3 项。等 A 提交。
 - 实现以本节为准。执行中发现本节与代码不一致，停下回报；不得在执行环境里改代码、示例或规则。
 - 前置条件（SR-RAG 核验已由用户于 2026-12-17 豁免，见 15.11；其余条件仍适用）：
   1. SR-RAG（ACL Findings 2026）：A 补下全文，B 核对没有致命重合。**未核验**：W1-1217-05 时只有 ACL Anthology 的页面与 PDF 链接，没有全文。若有致命重合，J1b 不做，方法线收尾。另一篇 “Query Symbolically or Retrieve Semantically?”（arXiv 2605.27164，EMNLP Findings 2026）已在 W1-1217-05 核对：不致命，只在 (c)“用外部结构做跨页连接”上部分重合，写作时要引用并说明区别（15.10 第 3 条）。
@@ -1562,7 +1563,7 @@ python scripts/tax_probe.py stats --out-dir runs/c1/j1a > runs/c1/j1a.stats.out.
   1. A 提交 → 执行环境跑单测 → 15.1（CPU）→ 回传。
   2. 满足前置条件后，厂内暂停保活训练 → 15.4 (c) 格式试跑第 1 轮（四卡）→ fmtstats。
   3. 第 1 轮结论为 `freeze` 时，在同一个占卡窗口里接着做：15.5 (a) check（CPU）→ 15.5 (b) 冒烟（四卡）→ 冒烟的 stats 与 sck（CPU）→ 15.5 (c) 正式运行（四卡）→ 恢复保活训练 → 15.6 统计（CPU）→ 15.11 回传。
-  4. 第 1 轮结论为 `revise` 时：恢复保活训练，回传第 1 轮摘要；B 另开任务改示例，A 提交后再开一个占卡窗口做第 2 轮。第 2 轮结论为 `freeze_round2` 时，在同一窗口接着做第 3 步；为 `freeze_round1` 时，恢复保活训练，等 A 把示例退回第 1 轮的版本并提交，再做第 3 步；为 `stop` 时停下回报。
+  4. 第 1 轮结论为 `revise` 时：恢复保活训练，回传第 1 轮摘要；B 另开任务改示例（W1-1217-06 已改，见 15.4 (d)）。A 提交后，执行环境先跑单测与 15.4 (e) 的 `fmtsets`（CPU，只报告）并回传；第 2 轮等 A 的指示再开占卡窗口（A 据 15.4 (e) 的结果定第 2 轮的题集是否照旧）。第 2 轮结论为 `freeze_round2` 时，在同一窗口接着做第 3 步；为 `freeze_round1` 时，恢复保活训练，等 A 把示例退回第 1 轮的版本并提交，再做第 3 步；为 `stop` 时停下回报。
   5. 任何一步按 15.8 停下，就停在那里。
 - 预算见 15.7（按四卡重估）：格式试跑每轮推算 0.1–0.3 GPU 小时，墙钟 5–10 分钟；冒烟约 1.2 GPU 小时，墙钟 10–25 分钟；正式运行 7–13 GPU 小时，点估计约 9，墙钟约 1–1.5 小时。冒烟外推只报告，不设停止线（15.11）。
 
@@ -1687,17 +1688,22 @@ Return: earlier #i #j      （later、more、less 同理；两个步号之间用
 ### 15.4 示例、提示与格式试跑（运行前写定）
 
 **(a) 示例（W1-1217-05 已写定）。**
-- `demos/k2_plan.json`：每个数据集 7 个计划，链式与比较式都有。
+- `demos/k2_plan.json`：链式与比较式都有。第 1 轮每个数据集 7 个计划；第 2 轮（W1-1217-06）2Wiki 与 HotpotQA 各加 1 个，为 8、8、7 个，见 (d)。
 - `demos/k2_extract.json`：逐页抽取 6 段，含 `NONE` 的例子；另有拼接版 3 组，供 k2cat 用。
 - 示例由 B 手写，用虚构的实体，不取自任何数据集，也不调用任何模型。原因有二：B 离线看不到 train；k1confirm 取自 dev。
 - 读入时逐条核对：计划必须合乎 15.3 (a) 的文法，抽取行必须通过 15.3 (c) 的核验，不合就报错，不运行。
 - 两个示例文件与提示模板的 SHA-256 登记在 `demos/k2_demos.sha256.json`。模板的哈希由 `k2.template_sha256()` 算，涵盖三段指令、提示各段的写法、停止串与 token 上限。登记值：
-  - `k2_plan.json`：`315764fa4cf6c794bbcdac1483cee54d91d35e78785e29067aa4a86ba391fef3`
-  - `k2_extract.json`：`b09673051d0aba62ab1cbd99544fa7f8fc5e964cfaa7c6b375b381405185fa71`
-  - 模板：`1ef0f4e46484fa9f1449fdfc4e3d7dd762d35b98b25d372dde6ebb2dd33a1165`
+  - 第 2 轮（W1-1217-06，现行；改动见 (d)）：
+    - `k2_plan.json`：`89ae726d1daf56f7e40f5ad6d3124eae82990ad95339ef0d677f3ef40b8acc81`
+    - `k2_extract.json`：`b09673051d0aba62ab1cbd99544fa7f8fc5e964cfaa7c6b375b381405185fa71`（未改）
+    - 模板：`761e2961a05e25f3aebdc52d2d6e9d6197e9a16fda1b2789c8bfe582ecd789e5`
+  - 第 1 轮（W1-1217-05；登记文件里留在 `round1_W1-1217-05` 下，退回时用）：
+    - `k2_plan.json`：`315764fa4cf6c794bbcdac1483cee54d91d35e78785e29067aa4a86ba391fef3`
+    - `k2_extract.json`：`b09673051d0aba62ab1cbd99544fa7f8fc5e964cfaa7c6b375b381405185fa71`
+    - 模板：`1ef0f4e46484fa9f1449fdfc4e3d7dd762d35b98b25d372dde6ebb2dd33a1165`
 - 哈希写进 fmt、run 的每条记录与 stats 的摘要。不符时：check 判不通过，fmt 与 run 拒绝运行，stats 判 `implementation_check_failed`。
 
-**(b) 提示模板与单测。** 计划、抽取、拼接抽取三种提示模板写在 `k1probe/k2.py`（`PLAN_HEAD`、`EXTRACT_HEAD`、`CAT_HEAD` 及各段写法）。单测用合成数据，覆盖：计划文法的每一种无效原因；抽取行（编号与不编号、`NONE`、截断的行）；跨度核验的每一种丢弃原因与 2 × |R| 封顶；连接（链式、`no_row`、同名多页落入 `ambiguous`、括号消歧、取最靠前那段的写法）；四个算子与 `undecidable`；日期与数的各种写法；答案计分；示例与登记；k2stats 的判据与判定；停止串；以及用假模型走通 check、fmt、fmtstats、run、sck、stats 与 15.1 的全流程。
+**(b) 提示模板与单测。** 计划、抽取、拼接抽取三种提示模板写在 `k1probe/k2.py`（`PLAN_HEAD`、`EXTRACT_HEAD`、`CAT_HEAD` 及各段写法）。单测用合成数据，覆盖：计划文法的每一种无效原因；抽取行（编号与不编号、`NONE`、截断的行）；跨度核验的每一种丢弃原因与 2 × |R| 封顶；连接（链式、`no_row`、同名多页落入 `ambiguous`、括号消歧、取最靠前那段的写法）；四个算子与 `undecidable`；日期与数的各种写法；答案计分；示例与登记；k2stats 的判据与判定；停止串；以及用假模型走通 check、fmt、fmtstats、run、sck、stats 与 15.1 的全流程；fmtsets（W1-1217-06）的合格分类、交叉计数、只读与输出不含题号和文字。
 
 **(c) 格式试跑（W1-1217-05 定：做；四卡，两个骨干；厂内自行安排显卡）。**
 - 题：k1tune100（train；第 11.2 节定为第 1 阶段调参用，与 k1probe300 不相交），每个数据集前 30 题，两个骨干，共 180 个（题, 骨干）。
@@ -1709,7 +1715,7 @@ Return: earlier #i #j      （later、more、less 同理；两个步号之间用
   - 只报告：计划无效的原因分布、核验后留下的比例、撞上限的比例。
 - 本轮结论（写死，`fmt_decision`）：
   - 第 1 轮：两个骨干的计划有效率都 ≥ 0.80，并且逐页抽取的格式合规率都 ≥ 0.90，为 `freeze`（冻结示例，进冒烟）；否则为 `revise`。
-  - `revise` 时，B 只依据第 1 轮摘要里的格式计数（计划无效的原因、格式不合的计数），改一次示例或指令措辞；登记新的 SHA-256 与改动理由，A 提交后做第 2 轮。不看准确率与覆盖率，也不看段落与生成文字。
+  - `revise` 时，B 只依据第 1 轮摘要里的格式计数（计划无效的原因、格式不合的计数），改一次示例或指令措辞；登记新的 SHA-256 与改动理由，A 提交后做第 2 轮。不看准确率与覆盖率，也不看段落与生成文字。（第 1 轮判 `revise`，W1-1217-06 已改，登记见 (d)；第 2 轮之前先做 (e)。）
   - 第 2 轮：两个骨干中较低的计划有效率 < 0.50 时为 `stop`，停下回报，不进冒烟；否则冻结两轮中“较低的计划有效率”更高的那一轮的示例（相同时取第 2 轮），记为 `freeze_round1` 或 `freeze_round2`。
   - 至多两轮。准确率与覆盖率不算，也不看。
 - 命令（四卡；第 2 轮把 `R=1` 改成 `R=2`）：
@@ -1733,6 +1739,45 @@ python scripts/k2_probe.py fmtstats --round $R --out-dir runs/c1/j1b_fmt > runs/
 - 分卡同 14.4：槽位 s 用第 s ÷ 2 号卡，0、1 号卡跑 Llama-3.1-8B-Instruct，2、3 号卡跑 Qwen3-8B；每个作业 7–8 题。
 - 通过条件：24 个作业的退出码都是 0，`status` 为 `ok`；fmtstats 写出 `runs/c1/j1b_fmt/fmt.r<轮>.summary.json`，按其中 `decision` 走 15.0 的顺序。
 - 推算每轮 0.1–0.3 GPU 小时，墙钟 5–10 分钟（含加载模型）。
+
+**(d) 第 1 轮判 `revise` 后的改动登记（W1-1217-06；只依据第 1 轮摘要的格式计数）。**
+- 依据：#24 回传的第 1 轮摘要（24 个作业退出码都是 0，结论 `revise`）。只用了下表的格式计数。没有看准确率与覆盖率（本来就不算），没有看段落、题目文字与生成文字，也没有用正式数据或结果挑示例。
+
+| 数据集 | 骨干 | 计划有效（/30） | 计划无效的原因 | 逐页抽取合规率 |
+|---|---|---|---|---|
+| 2wikimultihopqa | Llama | 6 | bad_line 24 | 0.974 |
+| 2wikimultihopqa | Qwen3 | 0 | bad_line 30 | —（没有有效计划，未抽取） |
+| hotpotqa | Llama | 12 | bad_line 14、relation_words 2、step_number 1、relation_chars 1 | 0.962 |
+| hotpotqa | Qwen3 | 9 | bad_line 18、chain_too_long 1、subject_not_in_question 1、relation_words 1 | 0.987 |
+| musique | Llama | 27 | chain_too_long 2、subject_not_in_question 1 | 0.973 |
+| musique | Qwen3 | 23 | relation_chars 4、subject_not_in_question 2、chain_too_long 1 | 0.994 |
+
+  合并：计划有效率 0.500（Llama）、0.356（Qwen3），门槛 0.80，都不过；逐页抽取合规率 0.971、0.992，门槛 0.90，都过；k2cat 合规率 0.985、0.990（只报告）。
+- 读法：
+  1. 抽取侧各格都 ≥ 0.96，所以抽取示例、`EXTRACT_HEAD` 与 `CAT_HEAD` 都不改。
+  2. `bad_line` 是主因，只出在示例与题型含比较式的 2Wiki、HotpotQA；MuSiQue 的示例与题目都是链式，两个骨干都是 0。可见 `#k = 主语 | 关系` 与 `Return: #k` 这两种行，两个 8B 模型都写得出。`bad_line` 记的是 `Return` 之前、既不合步骤行也不合两种 `Return` 行的行，例如：解释性文字；比较词不在 earlier、later、more、less 之内（例如照抄问题里的 older、first、younger），或首字母大写；两个步号之间加逗号；行尾加句号；把比较写成没有 `|` 的步骤行。第 1 轮的指令没有要求“只写计划行”，也没有写明比较词只能是这四个小写词，以及问题里的说法怎样对应。
+  3. 其余原因每格 1–4 个，第 1 轮的指令都没有写到：`relation_chars`（关系里有 `|`、`#` 或 `;`，例如一行写了三栏，或几步写在一行）；`relation_words`；`chain_too_long`（每条链至多 4 步）；`subject_not_in_question`（主语须照抄问题）；`step_number`（步号须连续）。
+  4. 另见 (e)：第 1 轮的题集里可能有不少布尔题，而计划文法按设计写不出布尔题的计划。本次改动不针对布尔题，(e) 的结果也不用来再改示例。
+- 改动（只此一次）：
+  1. `k1probe/k2.py` 的 `PLAN_HEAD` 改写，全文见代码。新增的要求：只写计划行，不写解释、注记与答案；每步一行，步号 #1、#2、#3 依次连续，只有一个 `|`；主语照抄问题中的实体，或前面的某一步 `#j`；关系为 1–6 个词的短语，不含 `|`、`#`、`;`；至多 6 步，每条链至多 4 步；比较词只能是 earlier、later、more、less 四个小写词之一，日期用 earlier 与 later（first、older 对 earlier；last、younger、more recent 对 later），数用 more 与 less（larger、longer、higher 对 more；fewer、smaller、shorter 对 less）；两个步号以空格分隔，其后不写别的。计划文法与解析（`parse_plan`）一字不改。
+  2. `demos/k2_plan.json`：2Wiki 加 1 条，“Who is younger, Sela Marrow or Ivo Penhallow?”，两步各取 date of birth，`Return: later #1 #2`；HotpotQA 加 1 条，“Which album was released more recently, Salt Atlas or The Hum of Wires?”，两步各取 release date，`Return: later #1 #2`。两条都放在倒数第二条的位置。理由：第 1 轮这两个数据集的单步比较示例共 5 条，用 earlier 的 4 条、用 more 的 1 条；later 只出现在 2Wiki 一条 4 步的桥接比较里。新加的两条示范：问题里的比较说法与算子词不同时（younger、more recently），也只写 later。仍是虚构实体，B 手写，没有调用模型。其余示例与 MuSiQue 的 7 条都不变；三个数据集现为 8、8、7 条。
+  3. 不改的部分：抽取示例、`EXTRACT_HEAD`、`CAT_HEAD`、提示各段的写法、停止串与 token 上限；计划文法、核验、连接与算子；判据与门槛（0.80、0.90、0.50）及至多两轮的规则；题集（k1tune100 每个数据集前 30 题）；第 1 轮的结果文件。
+- 厂内在 #24 里的建议（只依据计数，仅作参考）：“更严格的只写 `#k = 主语 | 关系`、不写解释的指令”已采纳；“单步计划与 `Return: earlier/later` 的示例”，第 1 轮已有用 earlier 的 4 条，本次补了用 later 的 2 条；“只输出一行的最小示例”不合文法（计划至少要有一步和一行 `Return`），没有采纳，改用“只写计划行”的指令。
+- 登记值见 (a)。哈希写进第 2 轮的每条记录；fmtstats 要求同一轮只有一种哈希。
+- 第 2 轮判 `freeze_round1` 时的退回：恢复提交 6701b98 中的 `demos/k2_plan.json` 与 `demos/k2_demos.sha256.json`，以及 `k1probe/k2.py` 的 `PLAN_HEAD`（该文件若在 W1-1217-06 之后没有别的改动，可以整份取回 6701b98 的版本）。退回后 `k2.demo_hashes()` 须与 (a) 的第 1 轮登记值逐项相同，单测 `test_demos_load_and_registered` 会核对。
+
+**(e) 格式试跑题集的核对（只报告；W1-1217-06 加；CPU）。**
+- 来由（推算，未实测）：k1tune100 是“k1probe300 之外、有答案的题（含路由题），按同一顺序取前 100”（第 11.2 节；`k1probe/data.py` 的 `train_sets`）。k1probe300 按 hkey 顺序取走了前 300 个合格题，所以 k1tune100 的开头，正是排在第 300 个合格题之前、有答案但不合格的那些题，主要是冻结路由判为布尔题的题。这类题约有 300 × r ÷ (1 − r) 个，r 为有答案的题中不合格的比例。按 #12 中 probe300（dev，均匀抽样，未按合格条件筛）的路由题数 35、25、1（每个数据集 300 题），推算 k1tune100 开头约有 40、27、1 个这样的题。照此，2Wiki 的前 30 题可能全是这类题，HotpotQA 的前 30 题大半是。train 与 dev 的比例未必相同，这只是推算。
+- 影响：计划文法按设计不设 yes / no 算子（15.3 (a)），J1b 的题集 k1probe300 也不含路由题。布尔题写不出合乎文法的计划，是设计如此，与示例好坏无关。若推算属实：第 1 轮 2Wiki、HotpotQA 的 `bad_line` 多半出自这些题，与“MuSiQue 为 0”的分布相合；第 2 轮的计划有效率也会受它限制，可能因此判 `stop`，而这并不反映 k2 在 k1probe300 上能否写出计划。
+- 命令（CPU；A 提交后、第 2 轮之前；推算几分钟，要把三个 train 各读一遍）：
+
+```bash
+python scripts/k2_probe.py fmtsets --out-dir runs/c1/j1b_fmt > runs/c1/j1b_fmt.sets.out.json
+python scripts/k2_probe.py fmtsets --out-dir runs/c1/j1b_fmt --first 100 > runs/c1/j1b_fmt.sets100.out.json
+```
+
+- 输出：每个数据集，格式试跑所用的前 30 题（第二条为 k1tune100 全部 100 题）按第 11.2 节合格条件（与建 k1probe300 同一判定 `probe_eligibility`）的原因计数（`ok`、`routed` 等）；`runs/c1/j1b_fmt` 里已有的各轮、各骨干，另给“合格原因 × 计划无效原因”的交叉计数（第二条里第 31–100 题记为 `absent`）。只有计数，不含题号与文字；只读，不写文件。第二条只用来看 k1tune100 里合格的题够不够 30 个。
+- 用法：只报告，不改判据、门槛与任何结果文件，也不用来再改示例。第 2 轮照原题集做，还是先更正题集（例如改为“k1tune100 中合格的前 30 题”），由 A 定，需要时 A 转用户定。更正题集要改代码与本节，算新的改动登记，由 B 另开任务实现。
 
 ### 15.5 运行（check 只用 CPU；冒烟与正式运行占卡，显卡由厂内安排）
 
@@ -1937,6 +1982,7 @@ python scripts/k2_probe.py stats --prep-dir runs/c1/j1a --j1a-run-dir runs/c1/j1
     - T2-1 至 T2-5 的门槛（0.50、0.30、0.20、0.30）；
     - 只完整运行一次；不为通过而放宽任何一条。
 11. **指南的改动**：只改本节，第 14 节及以前一字不改。
+12. **格式试跑第 1 轮判 `revise` 后的改动（W1-1217-06）。** 按 15.4 (c) 改一次计划指令与计划示例，登记与理由见 15.4 (d)；抽取侧、文法、核验、连接、算子、判据与门槛都不变。另加只报告的 `fmtsets`（15.4 (e)），不改任何判据。
 
 ### 15.10 已决定（W1-1217-05；用户授权 B 决定，理由如下）
 
@@ -1979,6 +2025,7 @@ W1-1217-04 列出的六项，用户授权 B 决定。决定与理由如下；报
 | `runs/c1/j1b/k2_t0_sens.json`、`runs/c1/j1b.k2_t0_sens.out.json`（15.1） | 回传；只有计数与比例 |
 | `runs/c1/j1b.check.dry.out.json`、`runs/c1/j1b.check.out.json`、`runs/c1/j1b_smoke.check.out.json`（15.5 (a)） | 回传 |
 | 格式试跑（每一轮）：`runs/c1/j1b_fmt/fmt.r<轮>.summary.json`、`runs/c1/j1b_fmt.r<轮>.out.json`、`runs/c1/j1b_fmt/fmt.r<轮>.*.out.json` ×24 与各自 `.stderr.log` 的末 50 行 | 回传；只有计数、比例与哈希 |
+| `runs/c1/j1b_fmt.sets.out.json`、`runs/c1/j1b_fmt.sets100.out.json`（15.4 (e)，W1-1217-06） | 回传；只有计数 |
 | 冒烟：`runs/c1/j1b_smoke/run.*.out.json` ×24 与各自 `.stderr.log` 的末 50 行；`runs/c1/j1b_smoke.stats.out.json`；`runs/c1/j1b_smoke/sc_k.json` 与 `runs/c1/j1b_smoke.sck.out.json` | 回传 |
 | 正式：`runs/c1/j1b/run.*.out.json` ×24 与各自 `.stderr.log` 的末 50 行；`j1a_sha256.json`；`j1b.summary.json`；6 个 `j1b.*.numeric.jsonl`；`runs/c1/j1b.stats.out.json` 与 `runs/c1/j1b.stats.stderr.log` 末 50 行 | 回传 |
 | `gpu_mem.j1b_smoke.csv`、`gpu_mem.j1b.csv` | 回传每卡最大值与实际每卡进程数 |

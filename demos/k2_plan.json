@@ -1,5 +1,5 @@
 {
- "note": "K2-mini plan demos (guide 15.4 (a)); hand-written by B with fictional entities, not taken from any dataset, no model used.",
+ "note": "K2-mini plan demos (guide 15.4 (a)); hand-written by B with fictional entities, not taken from any dataset, no model used. Round 2 (W1-1217-06, guide 15.4 (d)): one demo added to 2wikimultihopqa and one to hotpotqa (a comparison that returns with later); the other demos are unchanged.",
  "datasets": {
   "2wikimultihopqa": [
    {
@@ -50,6 +50,14 @@
      "#1 = Marta Kellison | date of birth",
      "#2 = Oren Bastide | date of birth",
      "Return: earlier #1 #2"
+    ]
+   },
+   {
+    "question": "Who is younger, Sela Marrow or Ivo Penhallow?",
+    "plan": [
+     "#1 = Sela Marrow | date of birth",
+     "#2 = Ivo Penhallow | date of birth",
+     "Return: later #1 #2"
     ]
    },
    {
@@ -108,6 +116,14 @@
      "#1 = Fenwick Ledger | town of publication",
      "#2 = #1 | county",
      "Return: #2"
+    ]
+   },
+   {
+    "question": "Which album was released more recently, Salt Atlas or The Hum of Wires?",
+    "plan": [
+     "#1 = Salt Atlas | release date",
+     "#2 = The Hum of Wires | release date",
+     "Return: later #1 #2"
     ]
    },
    {

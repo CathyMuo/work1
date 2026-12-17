@@ -9,6 +9,8 @@
             <out-dir>/j1a_sha256.json（J1b 之前的一次；run 要求它存在，stats 用它核对 J1b 之后的一次）。
   fmt       （GPU）15.4 (c) 格式试跑：k1tune100 每个数据集前 30 题，只跑计划、逐页抽取与拼接抽取，不计分。
   fmtstats  （CPU）格式试跑的格式量与本轮的结论（freeze / revise / stop，规则见 15.4 (c)）。
+  fmtsets   （CPU，只报告；W1-1217-06 加，15.4 (e)）格式试跑用到的题按第 11.2 节的合格条件（与 k1probe300 同一判定）
+            分类计数，并与已有各轮的计划无效原因交叉计数。不改任何判据与结果文件，不写文件，不输出题号与文字。
   run       （GPU）每（数据集, 骨干[, 分片]）：k2（计划 + 逐页抽取）、k2cat、sc、iso、k2free 的全部读取。按块（--block 题）
             逐臂成批，可以跨题；每个臂一个结果文件，逐题一行；续跑按臂、按题跳过已写的题。
   sck       （CPU）冒烟之后：冒烟的五个数与 sc 的 k（15.5 (b)），写 <冒烟目录>/sc_k.json。
@@ -784,6 +786,64 @@ def stage_fmtstats(args) -> int:
     return EXIT_OK
 
 
+# ================================================================ fmtsets（15.4 (e)；W1-1217-06 加；CPU，只报告）
+FMTSETS_TASK = "W1-1217-06"
+
+
+def fmt_eligibility(args, ds: str) -> Tuple[List[str], Dict[str, str]]:
+    """格式试跑用到的题（k1tune100 的前 first 题，顺序同 fmt_items）按第 11.2 节的合格条件分类：与建 k1probe300 时
+    同一个判定 kd.probe_eligibility（"ok"、"routed"、"unanswerable"、"missing_paragraph"、"n_gold" 等；字段结构读不到
+    时记 "structure"，同 tax_probe.scan_train）。返回（这些题号, 题号 → 原因）。"""
+    qids = tp.read_list_checked(args, ds, "k1tune100")[: args.first]
+    want = set(qids)
+    rows: Dict[str, dict] = {}
+    try:
+        for row in kd.iter_jsonl(tp.train_path(args, ds)):
+            if isinstance(row, dict) and str(row.get(args.id_field)) in want:
+                rows[str(row[args.id_field])] = row
+    except (OSError, kd.StructureError) as e:
+        raise InputError(f"{ds}/train.jsonl 读不到：{e}") from e
+    miss = [q for q in qids if q not in rows]
+    if miss:
+        raise InputError(f"{ds}：k1tune100 中 {len(miss)} 题在 train 里找不到")
+    why: Dict[str, str] = {}
+    for q in qids:
+        try:
+            why[q] = kd.probe_eligibility(rows[q], ds, q, args.question_field, args.answers_field)
+        except kd.StructureError:
+            why[q] = "structure"
+    return qids, why
+
+
+def stage_fmtsets(args) -> int:
+    """15.4 (e)：每个数据集，格式试跑用到的题按合格条件的分类计数；out-dir 里已有某轮某骨干的计划结果时，另给
+    （合格原因 → 计划无效原因 → 题数）的交叉计数（该轮没有这一题的记录时记 "absent"）。只读、只打印，不写文件；
+    输出只有计数，不含题号与文字。"""
+    dss, bbs = _uniq(args.datasets), _uniq(args.backbones)
+    out = {"status": "ok", "stage": "fmtsets", "guide": "15.4e", "task": FMTSETS_TASK, "first": args.first,
+           "datasets": {}}
+    for ds in dss:
+        qids, why = fmt_eligibility(args, ds)
+        cell = {"n": len(qids), "eligibility": dict(Counter(why.values())), "rounds": {}}
+        for r in FMT_ROUNDS:
+            per_bb = {}
+            for bb in bbs:
+                files = bka.stage_files(args.out_dir, f"fmt.r{r}.{PLAN}", ds, bb)
+                if not files:
+                    continue
+                recs = bka.read_records(files)[0]
+                tab: Dict[str, Counter] = {}
+                for q in qids:
+                    reason = str(recs[q].get("plan_reason")) if q in recs else "absent"
+                    tab.setdefault(why[q], Counter())[reason] += 1
+                per_bb[bb] = {e: dict(c) for e, c in tab.items()}
+            if per_bb:
+                cell["rounds"][str(r)] = per_bb
+        out["datasets"][ds] = cell
+    print(bka.dump_ascii(out))
+    return EXIT_OK
+
+
 # ================================================================ sck（15.5 (b)）
 def _tokens(rec: dict) -> int:
     return sum(int(r.get("n_prompt") or 0) + int(r.get("n_tokens") or 0) for r in rec.get("rows", []))
@@ -1206,6 +1266,16 @@ def build_parser() -> argparse.ArgumentParser:
     sets(p)
     p.add_argument("--round", type=int, choices=FMT_ROUNDS, required=True)
 
+    p = sub.add_parser("fmtsets", help="15.4 (e)：格式试跑题集按第 11.2 节合格条件的分类与各轮计划无效原因的交叉计数"
+                                       "（CPU；只报告，不写文件）")
+    p.add_argument("--out-dir", default=fmt_dir, help=f"格式试跑的结果目录，只读（默认 {fmt_dir}）")
+    sets(p)
+    p.add_argument("--first", type=bka._pos_int, default=FMT_FIRST, help="k1tune100 的前 n 题（默认 30，同 fmt）")
+    p.add_argument("--ids-dir", default=None, help="题号清单目录；默认 $STEPRAG_DATA_DIR/qids")
+    p.add_argument("--id-field", default="id")
+    p.add_argument("--question-field", default="question")
+    p.add_argument("--answers-field", default="golden_answers")
+
     p = sub.add_parser("run", help="15.3：五个新臂的读取（GPU）")
     common(p, j1b_dir)
     j1a_inputs(p, run_dir=False)
@@ -1226,8 +1296,8 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-STAGES = {"check": stage_check, "fmt": stage_fmt, "fmtstats": stage_fmtstats, "run": stage_run, "sck": stage_sck,
-          "stats": stage_stats}
+STAGES = {"check": stage_check, "fmt": stage_fmt, "fmtstats": stage_fmtstats, "fmtsets": stage_fmtsets,
+          "run": stage_run, "sck": stage_sck, "stats": stage_stats}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -1,7 +1,12 @@
 {
- "note": "SHA-256 of the K2-mini demo files and prompt templates (guide 15.4 (a)); registered by B, W1-1217-05. run and stats refuse to proceed when they differ.",
- "task": "W1-1217-05",
- "k2_plan.json": "315764fa4cf6c794bbcdac1483cee54d91d35e78785e29067aa4a86ba391fef3",
+ "note": "SHA-256 of the K2-mini demo files and prompt templates (guide 15.4 (a)). Round 2 (W1-1217-06, guide 15.4 (d)): k2_plan.json and the plan template (PLAN_HEAD) changed once after the round-1 format trial was judged revise; k2_extract.json is unchanged. run and stats refuse to proceed when the files differ from the values below.",
+ "task": "W1-1217-06",
+ "k2_plan.json": "89ae726d1daf56f7e40f5ad6d3124eae82990ad95339ef0d677f3ef40b8acc81",
  "k2_extract.json": "b09673051d0aba62ab1cbd99544fa7f8fc5e964cfaa7c6b375b381405185fa71",
- "templates": "1ef0f4e46484fa9f1449fdfc4e3d7dd762d35b98b25d372dde6ebb2dd33a1165"
+ "templates": "761e2961a05e25f3aebdc52d2d6e9d6197e9a16fda1b2789c8bfe582ecd789e5",
+ "round1_W1-1217-05": {
+  "k2_plan.json": "315764fa4cf6c794bbcdac1483cee54d91d35e78785e29067aa4a86ba391fef3",
+  "k2_extract.json": "b09673051d0aba62ab1cbd99544fa7f8fc5e964cfaa7c6b375b381405185fa71",
+  "templates": "1ef0f4e46484fa9f1449fdfc4e3d7dd762d35b98b25d372dde6ebb2dd33a1165"
+ }
 }

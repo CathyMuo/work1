@@ -6,7 +6,8 @@ scripts/k2_t0_sens.py（15.1）。合成的 J1a prep 与 run（J1a 的 numeric �
 覆盖：check 的各项核对与 J1a 哈希的记录；run 的前置条件（check 的哈希、示例登记、sc 的 k、已有结果）、--dry-run 不加载
 模型、计划无效时不抽取不读、续跑与停止文件、写了一半的行；完整运行的四种判定（k2_pass、k2_not_isolation、
 k2_join_not_needed、k2_fail）与实现检查；部分运行为 not_evaluated；J1a 文件变动、记录被改、示例改了不登记都判
-implementation_check_failed；回传文件不含文字；sck 的五个数与 k；格式试跑与本轮结论；15.1 的 Q47 与 S_a、S_b。"""
+implementation_check_failed；回传文件不含文字；sck 的五个数与 k；格式试跑与本轮结论；格式试跑题集的合格分类与交叉计数
+（fmtsets，W1-1217-06）；15.1 的 Q47 与 S_a、S_b。"""
 import contextlib
 import importlib.util
 import io
@@ -532,6 +533,28 @@ class TestFormatTrial(Base):
             titles = [k2p.ch.title_of(p) for p in x["c2"]]
             self.assertEqual(len(titles), k2p.FMT_MUSIQUE_PASSAGES)
             self.assertEqual(len(set(titles)), len(titles))
+
+    def test_fmtsets(self):
+        """15.4 (e)（W1-1217-06）：格式试跑的题按第 11.2 节合格条件分类（“Tell me about …?” 没有疑问词，冻结路由判为
+        布尔题，即 routed），并与已有轮次的计划无效原因交叉计数；只读、不写文件，输出不含题号与文字。"""
+        fmt = os.path.join(self.tmp.name, "fmt")
+        argv = ("fmtsets", "--datasets", "2wikimultihopqa", "musique", "--first", "8", "--out-dir", fmt)
+        s0 = self.ok(*argv)
+        for ds in ("2wikimultihopqa", "musique"):
+            self.assertEqual((s0["datasets"][ds]["n"], s0["datasets"][ds]["eligibility"]), (8, {"ok": 6, "routed": 2}))
+            self.assertEqual(s0["datasets"][ds]["rounds"], {})
+        self.assertFalse(os.path.exists(fmt))                                   # 不写文件
+        self.ok("fmt", "--dataset", "musique", "--backbone", "Qwen3-8B", "--round", "1", "--first", "6", "--out-dir", fmt)
+        files = sorted(os.listdir(fmt))
+        rc, out, err = self.cli(*argv)
+        self.assertEqual(rc, 0, err + out)
+        s1 = json.loads(out)
+        self.assertEqual(s1["datasets"]["musique"]["rounds"],
+                         {"1": {"Qwen3-8B": {"ok": {"ok": 5, "absent": 1}, "routed": {"bad_line": 1, "absent": 1}}}})
+        self.assertEqual(s1["datasets"]["2wikimultihopqa"]["rounds"], {})
+        self.assertEqual(sorted(os.listdir(fmt)), files)                       # 只读
+        for w in ("Tell me", "qMT", "qWT", "Film", "Stone"):                     # 不含题号与文字
+            self.assertNotIn(w, out)
 
 
 # ================================================================ 15.1：k2_t0_sens.py

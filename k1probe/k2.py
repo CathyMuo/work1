@@ -60,10 +60,21 @@ PLAN_REASONS = ("ok", "empty", "bad_line", "step_number", "too_many_steps", "bad
 DROP_REASONS = ("relation", "value", "value_span", "subject", "duplicate", "cap", "index")
 
 # ================================================================ 提示模板（随实现写定；SHA-256 登记，见 template_sha256）
-PLAN_HEAD = ("Break the question into lookup steps. A step is written \"#k = subject | relation\": the subject is an "
-             "entity written in the question, or an earlier step \"#j\"; the relation has one to six words. The last "
-             "line is \"Return: #k\", or \"Return: earlier #i #j\" (also later, more or less) to compare the values of "
-             "two steps and return the question entity whose value wins.\n\n")
+# PLAN_HEAD 在格式试跑第 1 轮判 revise 后按 15.4 (c) 改过一次（W1-1217-06，登记见指南 15.4 (d)）：只依据第 1 轮的
+# 格式计数，把文法写全（只写计划行、步号连续、一个 "|"、主语照抄问题、关系不含 | # ;、至多 6 步且每条链至多 4 步、
+# 比较词只能是四个小写词及常见说法的对应、两个步号空格分隔且其后不写别的）。第 1 轮的写法见提交 6701b98。
+# EXTRACT_HEAD、CAT_HEAD 与其余各段写法、停止串、token 上限都没有改。
+PLAN_HEAD = ("Break the question into lookup steps. Write only the plan lines, with no explanation, note or answer. "
+             "Each step is one line \"#k = subject | relation\", numbered #1, #2, #3 in order, with a single \"|\": "
+             "the subject is an entity copied word for word from the question, or an earlier step \"#j\"; the "
+             "relation is a short phrase of one to six words, without \"|\", \"#\" or \";\". Use at most six steps, "
+             "and at most four in a chain where each step uses the one before. The last line is "
+             "\"Return: #k\" to return the value of step k, or \"Return: earlier #i #j\" to compare the values of "
+             "steps i and j and return the question entity whose value wins. The comparison word is exactly one of "
+             "earlier, later, more and less, in lower case: earlier or later for dates (first or older: earlier; "
+             "last, younger or more recent: later), more or less for numbers (larger, longer or higher: more; fewer, "
+             "smaller or shorter: less). The two step numbers are separated by a space, and nothing follows them."
+             "\n\n")
 EXTRACT_HEAD = ("Copy from the passage the facts it states for the given relations, one per line as \"subject | "
                 "relation | value\". The subject is the passage title or another entity named in the passage, the "
                 "relation is one of the given relations, and the value is copied word for word from the passage. "
