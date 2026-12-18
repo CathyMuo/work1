@@ -7,8 +7,10 @@ scripts/k2_t0_sens.py（15.1）。合成的 J1a prep 与 run（J1a 的 numeric �
 模型、计划无效时不抽取不读、续跑与停止文件、写了一半的行；完整运行的四种判定（k2_pass、k2_not_isolation、
 k2_join_not_needed、k2_fail）与实现检查；部分运行为 not_evaluated；J1a 文件变动、记录被改、示例改了不登记都判
 implementation_check_failed；回传文件不含文字；sck 的五个数与 k；格式试跑与本轮结论；格式试跑题集的合格分类与交叉计数
-（fmtsets，W1-1217-06）；15.1 的 Q47 与 S_a、S_b。"""
+（fmtsets，W1-1217-06）；第 2 轮的题集（15.4 (f)，W1-1217-07：取法与“全部判合格、按 hkey 排序”逐个相同，不碰
+k1probe300 与 k1screen500，MuSiQue 与第 1 轮相同，fmtstats 核对每条记录的 fmt_set）；15.1 的 Q47 与 S_a、S_b。"""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -481,25 +483,58 @@ class TestSmokeAndResume(Base):
         self.assertEqual((len(recs), bad), (4, 1))
 
 
-# ================================================================ 格式试跑（15.4 (c)）
+# ================================================================ 格式试跑（15.4 (c)–(f)）
+def fmt_train_row(ds, it):
+    """train 的一行（FlashRAG 的字段）：2Wiki 为 context + supporting_facts，MuSiQue 为 question_decomposition。"""
+    if ds == "musique":
+        md = {"question_decomposition": [{"support_paragraph": {"title": t, "paragraph_text": x, "is_supporting": True}}
+                                         for t, x in it["gold"]]}
+    else:
+        ps = it["gold"] + it["negs"][:8]
+        md = {"context": {"title": [t for t, _ in ps], "sentences": [[x] for _, x in ps]},
+              "supporting_facts": {"title": [t for t, _ in it["gold"]], "sent_id": [0, 0]}}
+    return {"id": it["qid"], "question": it["question"], "golden_answers": [it["answer"]], "metadata": md}
+
+
+def routed(it):
+    """make_questions 的第 4 种题（“Tell me about …?”）没有疑问词，冻结路由判为布尔题（不合格）；其余三种合格。"""
+    return it["question"].startswith("Tell me")
+
+
 class TestFormatTrial(Base):
+    """每个数据集的 train：k1tune100 8 题（6 题合格、2 题路由），k1probe300、k1screen500 各 4 题，三份清单之外 12 题
+    （9 题合格、3 题路由）。train 的行序与 hkey 无关：清单之外的题分在文件的两头。"""
+
     def setUp(self):
         super().setUp()
+        self.parts, self.items = {}, {}
         for ds in ("2wikimultihopqa", "musique"):
-            items = make_questions(ds, n=8, tag=TAGS[ds] + "T")
-            rows = []
-            for it in items:
-                ps = it["gold"] + it["negs"][:8]
-                if ds == "musique":
-                    md = {"question_decomposition": [{"support_paragraph": {"title": t, "paragraph_text": x,
-                                                                            "is_supporting": True}} for t, x in it["gold"]]}
-                else:
-                    md = {"context": {"title": [t for t, _ in ps], "sentences": [[x] for _, x in ps]},
-                          "supporting_facts": {"title": [t for t, _ in it["gold"]], "sent_id": [0, 0]}}
-                rows.append({"id": it["qid"], "question": it["question"], "golden_answers": [it["answer"]],
-                             "metadata": md})
-            write_lines(os.path.join(self.data, ds, "train.jsonl"), rows)
-            write_json(os.path.join(self.data, "qids", f"{ds}_k1tune100.json"), [it["qid"] for it in items])
+            t = TAGS[ds]
+            parts = {name: make_questions(ds, n=n, tag=t + c)
+                     for name, n, c in (("tune", 8, "T"), ("probe", 4, "P"), ("screen", 4, "S"), ("outside", 12, "O"))}
+            order = parts["outside"][:6] + parts["tune"] + parts["probe"] + parts["outside"][6:] + parts["screen"]
+            write_lines(os.path.join(self.data, ds, "train.jsonl"), [fmt_train_row(ds, it) for it in order])
+            for name, list_name in (("tune", "k1tune100"), ("probe", "k1probe300"), ("screen", "k1screen500")):
+                write_json(os.path.join(self.data, "qids", f"{ds}_{list_name}.json"), [it["qid"] for it in parts[name]])
+            self.parts[ds] = {name: [it["qid"] for it in xs] for name, xs in parts.items()}
+            self.items[ds] = {it["qid"]: it for it in order}
+
+    @staticmethod
+    def ns(rnd, first):
+        return types.SimpleNamespace(ids_dir=None, first=first, round=rnd, id_field="id", question_field="question",
+                                     answers_field="golden_answers")
+
+    def expected_r2(self, ds, first, tune=None):
+        """15.4 (f) 的定义直接照写：k1tune100 中合格的题（清单顺序）在前；不足 first 题时，取 train 中三份清单之外的
+        全部合格题，按 hkey 升序排好后补足。"""
+        p = self.parts[ds]
+        tune = p["tune"] if tune is None else tune
+        ok = [q for q in tune if not routed(self.items[ds][q])]
+        excl = set(tune) | set(p["probe"]) | set(p["screen"])
+        rest = sorted((q for q, it in self.items[ds].items() if q not in excl and not routed(it)),
+                      key=lambda q: k2p.kd.hkey(k2p.kd.SALT_TRAIN, ds, q))
+        need = max(0, first - len(ok))
+        return ok + rest[:need] if need else ok[:first]
 
     def test_rounds(self):
         fmt = os.path.join(self.tmp.name, "fmt")
@@ -518,16 +553,23 @@ class TestFormatTrial(Base):
         for ds in ("2wikimultihopqa", "musique"):
             for bb in BACKBONES:
                 self.ok("fmt", "--dataset", ds, "--backbone", bb, "--round", "2", "--first", "8", "--out-dir", fmt)
+        rec = load_lines(os.path.join(fmt, "fmt.r2.k2plan.musique.Qwen3-8B.jsonl"))[0]
+        want = self.expected_r2("musique", 8)
+        self.assertEqual(rec["fmt_set"], {"rule": "eligible_first", "n": 8,
+                                          "sha256": hashlib.sha256(json.dumps(want).encode()).hexdigest()})
         s2 = self.ok("fmtstats", "--round", "2", "--datasets", "2wikimultihopqa", "musique", "--out-dir", fmt)
         self.assertEqual(s2["decision"]["decision"], "freeze_round2")
-        with mock.patch.object(k2p, "FMT_STOP_PLAN", 0.9):
+        self.assertEqual(s2["per_backbone"]["Qwen3-8B"]["rates"]["plan_valid_rate"], 1.0)   # 第 2 轮的题都合格
+        self.assertEqual(s2["decision"]["prev_round_plan_valid_min"], 0.75)
+        self.assertEqual(s2["sets"]["round1_rule"], "k1tune100_first")
+        self.assertEqual(s2["sets"]["round2"]["musique"], rec["fmt_set"])
+        with mock.patch.object(k2p, "FMT_STOP_PLAN", 1.01):                    # 只核对 stop 分支（门槛本身不改）
             s3 = self.ok("fmtstats", "--round", "2", "--datasets", "2wikimultihopqa", "musique", "--out-dir", fmt,
                          "--dry-run")
         self.assertEqual(s3["decision"]["decision"], "stop")
 
     def test_musique_passages(self):
-        ns = types.SimpleNamespace(ids_dir=None, first=8, id_field="id", question_field="question")
-        items, meta = k2p.fmt_items(ns, "musique")
+        items, meta = k2p.fmt_items(self.ns(1, 8), "musique")
         self.assertEqual(meta["n_items"], 8)
         for x in items:
             titles = [k2p.ch.title_of(p) for p in x["c2"]]
@@ -555,6 +597,102 @@ class TestFormatTrial(Base):
         self.assertEqual(sorted(os.listdir(fmt)), files)                       # 只读
         for w in ("Tell me", "qMT", "qWT", "Film", "Stone"):                     # 不含题号与文字
             self.assertNotIn(w, out)
+
+    def test_round2_set_rule(self):
+        """15.4 (f)（W1-1217-07）：k1tune100 中合格的题在前，不足时按 hkey 升序补三份清单之外的合格题；与定义直接照写的
+        结果逐个相同（覆盖有界堆满与不满两种情形）；不碰 k1probe300 与 k1screen500；合格题不足时报错；第 1 轮不变。"""
+        ds = "2wikimultihopqa"
+        p = self.parts[ds]
+        ok_tune = [q for q in p["tune"] if not routed(self.items[ds][q])]
+        for first in (4, 6, 7, 8, 15):
+            L, rows, info = k2p.fmt_set(self.ns(2, first), ds, 2)
+            want = self.expected_r2(ds, first)
+            need = max(0, first - len(ok_tune))
+            self.assertEqual(L[:first], want)
+            self.assertEqual(L, want if need else ok_tune)                     # 够数时 L 为 k1tune100 中合格的全部题
+            self.assertEqual(info["source"], {"k1tune100": first - need, "outside_lists": need})
+            self.assertEqual(info["k1tune100_eligibility"], {"ok": 6, "routed": 2})
+            self.assertEqual(info["n_overlap_round1"], sum(1 for q in want if q in p["tune"][:first]))
+            self.assertEqual((info["rule"], info["registered"], info["n"]), ("eligible_first", "W1-1217-07", first))
+            self.assertEqual(info["sha256"], hashlib.sha256(json.dumps(want).encode()).hexdigest())
+            self.assertEqual(info["n_question_text_in_k1probe300_report_only"], 0)
+            self.assertFalse(set(L) & (set(p["probe"]) | set(p["screen"])))
+            self.assertEqual({k2p.kd.probe_eligibility(rows[q], ds, q) for q in L[:first]}, {"ok"})
+        with self.assertRaisesRegex(k2p.InputError, "合格题不足"):
+            k2p.fmt_set(self.ns(2, 16), ds, 2)                                  # 合格题只有 6 + 9 = 15 个
+        L1, _, info1 = k2p.fmt_set(self.ns(1, 8), ds, 1)
+        self.assertEqual((L1, info1["rule"], info1["source"]),
+                         (p["tune"], "k1tune100_first", {"k1tune100": 8, "outside_lists": 0}))
+
+    def test_round2_tune_without_eligible(self):
+        """#25 的 2Wiki：k1tune100 里没有合格题时，题全部取自三份清单之外，按 hkey 升序；第 2 轮的题集写进记录。"""
+        ds = "2wikimultihopqa"
+        tune = [q for q in self.parts[ds]["tune"] if routed(self.items[ds][q])]
+        write_json(os.path.join(self.data, "qids", f"{ds}_k1tune100.json"), tune)
+        L, _, info = k2p.fmt_set(self.ns(2, 8), ds, 2)
+        self.assertEqual(L, self.expected_r2(ds, 8, tune=tune))
+        keys = [k2p.kd.hkey(k2p.kd.SALT_TRAIN, ds, q) for q in L]
+        self.assertEqual(keys, sorted(keys))
+        self.assertEqual((info["source"], info["k1tune100_eligibility"], info["n_overlap_round1"]),
+                         ({"k1tune100": 0, "outside_lists": 8}, {"routed": 2}, 0))
+
+    def test_round2_musique_same_as_round1(self):
+        """#25 的 MuSiQue：k1tune100 的题都合格时，第 2 轮的题、段落（补段的清单与种子）都与第 1 轮相同。"""
+        ds = "musique"
+        tune = [q for q in self.parts[ds]["tune"] if not routed(self.items[ds][q])]
+        write_json(os.path.join(self.data, "qids", f"{ds}_k1tune100.json"), tune)
+        a, ma = k2p.fmt_items(self.ns(1, 4), ds)
+        b, mb = k2p.fmt_items(self.ns(2, 4), ds)
+        self.assertEqual(a, b)
+        self.assertEqual((ma["n_list"], mb["n_list"]), (6, 6))                  # 补段从 L 的第 5、6 题也取
+        self.assertEqual(ma["set"]["sha256"], mb["set"]["sha256"])
+        self.assertEqual((mb["set"]["n_overlap_round1"], mb["set"]["source"]), (4, {"k1tune100": 4, "outside_lists": 0}))
+
+    def test_round2_guard(self):
+        """fmtstats 第 2 轮：每条记录都要带 15.4 (f) 的 fmt_set（W1-1217-07 之前的代码不写）；同一数据集两个骨干的题集
+        不同也报错。都在算任何比例之前停下（退出码 2）。"""
+        fmt = os.path.join(self.tmp.name, "fmt")
+        for ds in ("2wikimultihopqa", "musique"):
+            for bb in BACKBONES:
+                self.ok("fmt", "--dataset", ds, "--backbone", bb, "--round", "2", "--first", "8", "--out-dir", fmt)
+        argv = ("fmtstats", "--round", "2", "--datasets", "2wikimultihopqa", "musique", "--out-dir", fmt, "--dry-run")
+        self.assertEqual(self.ok(*argv)["decision"]["decision"], "freeze_round2")
+        path = os.path.join(fmt, "fmt.r2.k2cat.musique.Llama-3.1-8B-Instruct.jsonl")
+        keep = load_lines(path)
+        write_lines(path, [{k: v for k, v in x.items() if k != "fmt_set"} if i == 0 else x for i, x in enumerate(keep)])
+        self.refused(argv, "fmt_set")                                          # 旧代码写的记录
+        write_lines(path, keep)
+        for s in k2p.FMT_STAGES:
+            f = os.path.join(fmt, f"fmt.r2.{s}.2wikimultihopqa.Qwen3-8B.jsonl")
+            write_lines(f, [dict(x, fmt_set=dict(x["fmt_set"], sha256="0" * 64)) for x in load_lines(f)])
+        self.refused(argv, "fmt_set")                                          # 两个骨干的题集不同
+        self.assertFalse(os.path.exists(os.path.join(fmt, "fmt.r2.summary.json")))
+
+    def test_fmtsets_round2(self):
+        """15.4 (e)(f)：fmtsets --round 2 给出第 2 轮题集的合格分类（全部合格）、来源、哈希与段数；交叉计数只看本轮；
+        只读，输出不含题号与文字。"""
+        fmt = os.path.join(self.tmp.name, "fmt")
+        argv = ("fmtsets", "--round", "2", "--datasets", "2wikimultihopqa", "musique", "--first", "8", "--out-dir", fmt)
+        s0 = self.ok(*argv)
+        for ds in ("2wikimultihopqa", "musique"):
+            c = s0["datasets"][ds]
+            self.assertEqual((c["n"], c["eligibility"], c["n_items"], c["skipped"], c["rounds"]),
+                             (8, {"ok": 8}, 8, {}, {}))
+            self.assertEqual(c["set"]["source"], {"k1tune100": 6, "outside_lists": 2})
+            self.assertEqual(c["set"]["sha256"],
+                             hashlib.sha256(json.dumps(self.expected_r2(ds, 8)).encode()).hexdigest())
+        self.assertEqual(s0["datasets"]["musique"]["passages_per_question"]["min"], k2p.FMT_MUSIQUE_PASSAGES)
+        self.assertFalse(os.path.exists(fmt))                                   # 不写文件
+        self.ok("fmt", "--dataset", "musique", "--backbone", "Qwen3-8B", "--round", "2", "--first", "8", "--out-dir", fmt)
+        files = sorted(os.listdir(fmt))
+        rc, out, err = self.cli(*argv)
+        self.assertEqual(rc, 0, err + out)
+        self.assertEqual(json.loads(out)["datasets"]["musique"]["rounds"], {"2": {"Qwen3-8B": {"ok": {"ok": 8}}}})
+        self.assertEqual(sorted(os.listdir(fmt)), files)                       # 只读
+        for w in ("Tell me", "qMT", "qMO", "qWT", "qWO", "Film", "Stone"):        # 不含题号与文字
+            self.assertNotIn(w, out)
+        s1 = self.ok("fmtsets", "--datasets", "musique", "--first", "8", "--out-dir", fmt)
+        self.assertEqual(s1["datasets"]["musique"]["rounds"], {})              # 第 1 轮的视图不看第 2 轮的结果
 
 
 # ================================================================ 15.1：k2_t0_sens.py

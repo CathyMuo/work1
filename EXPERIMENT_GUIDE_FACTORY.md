@@ -1550,6 +1550,7 @@ python scripts/tax_probe.py stats --out-dir runs/c1/j1a > runs/c1/j1a.stats.out.
   - `demos/k2_plan.json`、`demos/k2_extract.json` 与登记文件 `demos/k2_demos.sha256.json`；
   - 单测 `tests/test_k2_rules.py`（30 项）与 `tests/test_k2_probe.py`（15 项）。全套 405 项，跳过 3 项（本机没有 torch 与 faiss，是原有的跳过），Python 3.10 与 3.13 都通过，含卫生测试。
 - **状态（W1-1217-06）。** 格式试跑第 1 轮判 `revise`（#24）。按 15.4 (c) 只依据第 1 轮的格式计数改了一次：计划指令 `PLAN_HEAD` 与计划示例（2Wiki、HotpotQA 各加 1 条），抽取侧不改；新的 SHA-256 与改动理由登记在 15.4 (d)。另加只报告的子命令 `fmtsets`（15.4 (e)，CPU）与 1 项单测：全套 406 项，跳过 3 项。等 A 提交。
+- **状态（W1-1217-07）。** #25 的 `fmtsets` 显示第 1 轮的题集与计划文法冲突：2Wiki 30 / 30、HotpotQA 21 / 30 是路由题（布尔题），k1tune100 里 2Wiki 没有合格题。用户授权 B 决定：第 2 轮先更正题集，改为 k1tune100 中合格的前 30 题，不足时从三份 train 清单之外的合格题按 hkey 顺序补足（2Wiki 全部来自后者）。登记、理由与偏差分析见 15.4 (f)。改了 `scripts/k2_probe.py` 的题集选取（另加 `fmtsets --round`）与 `tests/test_k2_probe.py`（新增 5 项）：全套 411 项，跳过 3 项（本机）。判据与门槛、示例与模板都不改。等 A 提交。
 - 实现以本节为准。执行中发现本节与代码不一致，停下回报；不得在执行环境里改代码、示例或规则。
 - 前置条件（SR-RAG 核验已由用户于 2026-12-17 豁免，见 15.11；其余条件仍适用）：
   1. SR-RAG（ACL Findings 2026）：A 补下全文，B 核对没有致命重合。**未核验**：W1-1217-05 时只有 ACL Anthology 的页面与 PDF 链接，没有全文。若有致命重合，J1b 不做，方法线收尾。另一篇 “Query Symbolically or Retrieve Semantically?”（arXiv 2605.27164，EMNLP Findings 2026）已在 W1-1217-05 核对：不致命，只在 (c)“用外部结构做跨页连接”上部分重合，写作时要引用并说明区别（15.10 第 3 条）。
@@ -1563,7 +1564,7 @@ python scripts/tax_probe.py stats --out-dir runs/c1/j1a > runs/c1/j1a.stats.out.
   1. A 提交 → 执行环境跑单测 → 15.1（CPU）→ 回传。
   2. 满足前置条件后，厂内暂停保活训练 → 15.4 (c) 格式试跑第 1 轮（四卡）→ fmtstats。
   3. 第 1 轮结论为 `freeze` 时，在同一个占卡窗口里接着做：15.5 (a) check（CPU）→ 15.5 (b) 冒烟（四卡）→ 冒烟的 stats 与 sck（CPU）→ 15.5 (c) 正式运行（四卡）→ 恢复保活训练 → 15.6 统计（CPU）→ 15.11 回传。
-  4. 第 1 轮结论为 `revise` 时：恢复保活训练，回传第 1 轮摘要；B 另开任务改示例（W1-1217-06 已改，见 15.4 (d)）。A 提交后，执行环境先跑单测与 15.4 (e) 的 `fmtsets`（CPU，只报告）并回传；第 2 轮等 A 的指示再开占卡窗口（A 据 15.4 (e) 的结果定第 2 轮的题集是否照旧）。第 2 轮结论为 `freeze_round2` 时，在同一窗口接着做第 3 步；为 `freeze_round1` 时，恢复保活训练，等 A 把示例退回第 1 轮的版本并提交，再做第 3 步；为 `stop` 时停下回报。
+  4. 第 1 轮结论为 `revise` 时：恢复保活训练，回传第 1 轮摘要；B 另开任务改示例（W1-1217-06 已改，见 15.4 (d)）。A 提交后，执行环境先跑单测与 15.4 (e) 的 `fmtsets`（CPU，只报告）并回传；第 2 轮等 A 的指示再开占卡窗口（A 据 15.4 (e) 的结果定第 2 轮的题集是否照旧；W1-1217-07 已定为更正，见 15.4 (f)：A 提交后，执行环境先跑单测与 15.4 (f) 的 CPU 核对并回传，核对通过后由厂内自行安排第 2 轮）。第 2 轮结论为 `freeze_round2` 时，在同一窗口接着做第 3 步；为 `freeze_round1` 时，恢复保活训练，等 A 把示例退回第 1 轮的版本并提交，再做第 3 步；为 `stop` 时停下回报。
   5. 任何一步按 15.8 停下，就停在那里。
 - 预算见 15.7（按四卡重估）：格式试跑每轮推算 0.1–0.3 GPU 小时，墙钟 5–10 分钟；冒烟约 1.2 GPU 小时，墙钟 10–25 分钟；正式运行 7–13 GPU 小时，点估计约 9，墙钟约 1–1.5 小时。冒烟外推只报告，不设停止线（15.11）。
 
@@ -1703,11 +1704,11 @@ Return: earlier #i #j      （later、more、less 同理；两个步号之间用
     - 模板：`1ef0f4e46484fa9f1449fdfc4e3d7dd762d35b98b25d372dde6ebb2dd33a1165`
 - 哈希写进 fmt、run 的每条记录与 stats 的摘要。不符时：check 判不通过，fmt 与 run 拒绝运行，stats 判 `implementation_check_failed`。
 
-**(b) 提示模板与单测。** 计划、抽取、拼接抽取三种提示模板写在 `k1probe/k2.py`（`PLAN_HEAD`、`EXTRACT_HEAD`、`CAT_HEAD` 及各段写法）。单测用合成数据，覆盖：计划文法的每一种无效原因；抽取行（编号与不编号、`NONE`、截断的行）；跨度核验的每一种丢弃原因与 2 × |R| 封顶；连接（链式、`no_row`、同名多页落入 `ambiguous`、括号消歧、取最靠前那段的写法）；四个算子与 `undecidable`；日期与数的各种写法；答案计分；示例与登记；k2stats 的判据与判定；停止串；以及用假模型走通 check、fmt、fmtstats、run、sck、stats 与 15.1 的全流程；fmtsets（W1-1217-06）的合格分类、交叉计数、只读与输出不含题号和文字。
+**(b) 提示模板与单测。** 计划、抽取、拼接抽取三种提示模板写在 `k1probe/k2.py`（`PLAN_HEAD`、`EXTRACT_HEAD`、`CAT_HEAD` 及各段写法）。单测用合成数据，覆盖：计划文法的每一种无效原因；抽取行（编号与不编号、`NONE`、截断的行）；跨度核验的每一种丢弃原因与 2 × |R| 封顶；连接（链式、`no_row`、同名多页落入 `ambiguous`、括号消歧、取最靠前那段的写法）；四个算子与 `undecidable`；日期与数的各种写法；答案计分；示例与登记；k2stats 的判据与判定；停止串；以及用假模型走通 check、fmt、fmtstats、run、sck、stats 与 15.1 的全流程；fmtsets（W1-1217-06）的合格分类、交叉计数、只读与输出不含题号和文字；第 2 轮的题集（W1-1217-07，(f)）：取法与定义逐个相同、不碰 k1probe300 与 k1screen500、MuSiQue 与第 1 轮相同、fmtstats 核对 `fmt_set`、`fmtsets --round 2`。
 
 **(c) 格式试跑（W1-1217-05 定：做；四卡，两个骨干；厂内自行安排显卡）。**
-- 题：k1tune100（train；第 11.2 节定为第 1 阶段调参用，与 k1probe300 不相交），每个数据集前 30 题，两个骨干，共 180 个（题, 骨干）。
-- 段落只取 train，不碰 k1probe300 与 C1 的库：2Wiki、HotpotQA 用本题 `metadata.context` 的全部段落（源文件顺序，至多 21 段）；MuSiQue（FlashRAG 版 train 只有支撑段）用本题的金标段，再按清单顺序取后面各题的金标段（标题不重复）补到 10 段，按种子打乱。写法同 ②。
+- 题：k1tune100（train；第 11.2 节定为第 1 阶段调参用，与 k1probe300 不相交），每个数据集前 30 题，两个骨干，共 180 个（题, 骨干）。这是第 1 轮的题集；第 2 轮起改为 (f) 的题集（W1-1217-07），题数与骨干不变。
+- 段落只取 train，不碰 k1probe300 与 C1 的库：2Wiki、HotpotQA 用本题 `metadata.context` 的全部段落（源文件顺序，至多 21 段）；MuSiQue（FlashRAG 版 train 只有支撑段）用本题的金标段，再按清单顺序取后面各题的金标段（标题不重复）补到 10 段，按种子打乱。写法同 ②。第 2 轮的“清单”见 (f)。
 - 只跑计划、逐页抽取与 k2cat 三个臂，不跑读取器，不计分。
 - 格式量（每个骨干合并三个数据集）：
   - 计划有效率 = 计划有效的题数 ÷ 题数；
@@ -1716,9 +1717,9 @@ Return: earlier #i #j      （later、more、less 同理；两个步号之间用
 - 本轮结论（写死，`fmt_decision`）：
   - 第 1 轮：两个骨干的计划有效率都 ≥ 0.80，并且逐页抽取的格式合规率都 ≥ 0.90，为 `freeze`（冻结示例，进冒烟）；否则为 `revise`。
   - `revise` 时，B 只依据第 1 轮摘要里的格式计数（计划无效的原因、格式不合的计数），改一次示例或指令措辞；登记新的 SHA-256 与改动理由，A 提交后做第 2 轮。不看准确率与覆盖率，也不看段落与生成文字。（第 1 轮判 `revise`，W1-1217-06 已改，登记见 (d)；第 2 轮之前先做 (e)。）
-  - 第 2 轮：两个骨干中较低的计划有效率 < 0.50 时为 `stop`，停下回报，不进冒烟；否则冻结两轮中“较低的计划有效率”更高的那一轮的示例（相同时取第 2 轮），记为 `freeze_round1` 或 `freeze_round2`。
+  - 第 2 轮：两个骨干中较低的计划有效率 < 0.50 时为 `stop`，停下回报，不进冒烟；否则冻结两轮中“较低的计划有效率”更高的那一轮的示例（相同时取第 2 轮），记为 `freeze_round1` 或 `freeze_round2`。（两轮的题集不同，这条规则的读法见 (f)；规则本身不改。）
   - 至多两轮。准确率与覆盖率不算，也不看。
-- 命令（四卡；第 2 轮把 `R=1` 改成 `R=2`）：
+- 命令（四卡；第 2 轮把 `R=1` 改成 `R=2`，并先做 (f) 的 CPU 核对）：
 
 ```bash
 M_LLAMA=<Llama-3.1-8B-Instruct 的目录>; M_QWEN=<Qwen3-8B 的目录>; R=1
@@ -1761,10 +1762,10 @@ python scripts/k2_probe.py fmtstats --round $R --out-dir runs/c1/j1b_fmt > runs/
 - 改动（只此一次）：
   1. `k1probe/k2.py` 的 `PLAN_HEAD` 改写，全文见代码。新增的要求：只写计划行，不写解释、注记与答案；每步一行，步号 #1、#2、#3 依次连续，只有一个 `|`；主语照抄问题中的实体，或前面的某一步 `#j`；关系为 1–6 个词的短语，不含 `|`、`#`、`;`；至多 6 步，每条链至多 4 步；比较词只能是 earlier、later、more、less 四个小写词之一，日期用 earlier 与 later（first、older 对 earlier；last、younger、more recent 对 later），数用 more 与 less（larger、longer、higher 对 more；fewer、smaller、shorter 对 less）；两个步号以空格分隔，其后不写别的。计划文法与解析（`parse_plan`）一字不改。
   2. `demos/k2_plan.json`：2Wiki 加 1 条，“Who is younger, Sela Marrow or Ivo Penhallow?”，两步各取 date of birth，`Return: later #1 #2`；HotpotQA 加 1 条，“Which album was released more recently, Salt Atlas or The Hum of Wires?”，两步各取 release date，`Return: later #1 #2`。两条都放在倒数第二条的位置。理由：第 1 轮这两个数据集的单步比较示例共 5 条，用 earlier 的 4 条、用 more 的 1 条；later 只出现在 2Wiki 一条 4 步的桥接比较里。新加的两条示范：问题里的比较说法与算子词不同时（younger、more recently），也只写 later。仍是虚构实体，B 手写，没有调用模型。其余示例与 MuSiQue 的 7 条都不变；三个数据集现为 8、8、7 条。
-  3. 不改的部分：抽取示例、`EXTRACT_HEAD`、`CAT_HEAD`、提示各段的写法、停止串与 token 上限；计划文法、核验、连接与算子；判据与门槛（0.80、0.90、0.50）及至多两轮的规则；题集（k1tune100 每个数据集前 30 题）；第 1 轮的结果文件。
+  3. 不改的部分：抽取示例、`EXTRACT_HEAD`、`CAT_HEAD`、提示各段的写法、停止串与 token 上限；计划文法、核验、连接与算子；判据与门槛（0.80、0.90、0.50）及至多两轮的规则；题集（k1tune100 每个数据集前 30 题；第 2 轮的题集后由 W1-1217-07 更正，见 (f)）；第 1 轮的结果文件。
 - 厂内在 #24 里的建议（只依据计数，仅作参考）：“更严格的只写 `#k = 主语 | 关系`、不写解释的指令”已采纳；“单步计划与 `Return: earlier/later` 的示例”，第 1 轮已有用 earlier 的 4 条，本次补了用 later 的 2 条；“只输出一行的最小示例”不合文法（计划至少要有一步和一行 `Return`），没有采纳，改用“只写计划行”的指令。
 - 登记值见 (a)。哈希写进第 2 轮的每条记录；fmtstats 要求同一轮只有一种哈希。
-- 第 2 轮判 `freeze_round1` 时的退回：恢复提交 6701b98 中的 `demos/k2_plan.json` 与 `demos/k2_demos.sha256.json`，以及 `k1probe/k2.py` 的 `PLAN_HEAD`（该文件若在 W1-1217-06 之后没有别的改动，可以整份取回 6701b98 的版本）。退回后 `k2.demo_hashes()` 须与 (a) 的第 1 轮登记值逐项相同，单测 `test_demos_load_and_registered` 会核对。
+- 第 2 轮判 `freeze_round1` 时的退回（按 (f) 的读法，第 1 轮较低的计划有效率 0.356 < 0.50，第 2 轮不会判 `freeze_round1`；本条留作记录）：恢复提交 6701b98 中的 `demos/k2_plan.json` 与 `demos/k2_demos.sha256.json`，以及 `k1probe/k2.py` 的 `PLAN_HEAD`（该文件若在 W1-1217-06 之后没有别的改动，可以整份取回 6701b98 的版本）。退回后 `k2.demo_hashes()` 须与 (a) 的第 1 轮登记值逐项相同，单测 `test_demos_load_and_registered` 会核对。
 
 **(e) 格式试跑题集的核对（只报告；W1-1217-06 加；CPU）。**
 - 来由（推算，未实测）：k1tune100 是“k1probe300 之外、有答案的题（含路由题），按同一顺序取前 100”（第 11.2 节；`k1probe/data.py` 的 `train_sets`）。k1probe300 按 hkey 顺序取走了前 300 个合格题，所以 k1tune100 的开头，正是排在第 300 个合格题之前、有答案但不合格的那些题，主要是冻结路由判为布尔题的题。这类题约有 300 × r ÷ (1 − r) 个，r 为有答案的题中不合格的比例。按 #12 中 probe300（dev，均匀抽样，未按合格条件筛）的路由题数 35、25、1（每个数据集 300 题），推算 k1tune100 开头约有 40、27、1 个这样的题。照此，2Wiki 的前 30 题可能全是这类题，HotpotQA 的前 30 题大半是。train 与 dev 的比例未必相同，这只是推算。
@@ -1776,8 +1777,43 @@ python scripts/k2_probe.py fmtsets --out-dir runs/c1/j1b_fmt > runs/c1/j1b_fmt.s
 python scripts/k2_probe.py fmtsets --out-dir runs/c1/j1b_fmt --first 100 > runs/c1/j1b_fmt.sets100.out.json
 ```
 
-- 输出：每个数据集，格式试跑所用的前 30 题（第二条为 k1tune100 全部 100 题）按第 11.2 节合格条件（与建 k1probe300 同一判定 `probe_eligibility`）的原因计数（`ok`、`routed` 等）；`runs/c1/j1b_fmt` 里已有的各轮、各骨干，另给“合格原因 × 计划无效原因”的交叉计数（第二条里第 31–100 题记为 `absent`）。只有计数，不含题号与文字；只读，不写文件。第二条只用来看 k1tune100 里合格的题够不够 30 个。
-- 用法：只报告，不改判据、门槛与任何结果文件，也不用来再改示例。第 2 轮照原题集做，还是先更正题集（例如改为“k1tune100 中合格的前 30 题”），由 A 定，需要时 A 转用户定。更正题集要改代码与本节，算新的改动登记，由 B 另开任务实现。
+- 输出：每个数据集，格式试跑所用的前 30 题（第二条为 k1tune100 全部 100 题）按第 11.2 节合格条件（与建 k1probe300 同一判定 `probe_eligibility`）的原因计数（`ok`、`routed` 等）；`runs/c1/j1b_fmt` 里已有的各轮、各骨干，另给“合格原因 × 计划无效原因”的交叉计数（第二条里第 31–100 题记为 `absent`；W1-1217-07 起只看 `--round` 指定的那一轮，默认第 1 轮，因为第 2 轮的题集不同）。只有计数，不含题号与文字；只读，不写文件。第二条只用来看 k1tune100 里合格的题够不够 30 个。W1-1217-07 起另打印题集的来源、SHA-256 与段数，见 (f)。
+- 用法：只报告，不改判据、门槛与任何结果文件，也不用来再改示例。第 2 轮照原题集做，还是先更正题集（例如改为“k1tune100 中合格的前 30 题”），由 A 定，需要时 A 转用户定。更正题集要改代码与本节，算新的改动登记，由 B 另开任务实现。**W1-1217-07 已定：更正，见 (f)。** `fmtsets` 另加 `--round`：默认 1，即本节的用法与输出；`--round 2` 见 (f)。
+
+**(f) 第 2 轮的题集更正（W1-1217-07 登记；2026-12-18，第 2 轮运行之前；用户授权 B 决定）。**
+- **依据（#25，只有计数）。** (e) 的两条 `fmtsets`：第 1 轮的 30 题按第 11.2 节合格条件，2Wiki 为 routed 30，HotpotQA 为 routed 21、ok 9，MuSiQue 为 ok 30；k1tune100 全部 100 题，2Wiki 为 routed 100、ok 0，HotpotQA 为 routed 27、ok 73，MuSiQue 为 ok 100。交叉计数：2Wiki 的 `bad_line`（Llama 24、Qwen3 30）与 HotpotQA 的 `bad_line`（14、18）全部落在 routed 题上。#25 回报时第 2 轮尚未运行。
+- **原规格（W1-1217-05，(c)）：** 两轮都用 k1tune100 每个数据集的前 30 题。
+- **新规格（第 2 轮起；规则名 `eligible_first`）：** 每个数据集按下列顺序取前 30 题。
+  1. k1tune100 中合格的题（第 11.2 节的合格条件，与建 k1probe300 同一判定 `probe_eligibility`），按清单顺序；
+  2. 不足 30 题时，再取 train 中不在 k1probe300、k1tune100、k1screen500 里的合格题，按 hkey("W1-1215-03-train") 升序补足。
+  - 按 #25 的计数：2Wiki 的 30 题全部来自第 2 步；HotpotQA 为 k1tune100 中合格的前 30 题，含第 1 轮的 9 个合格题；MuSiQue 就是第 1 轮的 30 题。
+  - 段落的取法不变（(c)）。MuSiQue 补段用的“清单”：第 1 步够 30 题时为第 1 步的全部题，否则为补足后的 30 题。MuSiQue 的 100 题都合格，所以它的题、段落与打乱的种子都与第 1 轮相同。
+- **为什么不照原题集做。** 冻结路由把路由题判为布尔题，交给闭卷答案，所以 J1b 的题集 k1probe300 不含它们（第 11.2 节）；计划文法也按设计不设 yes / no 算子（15.3 (a)）。原题集每个骨干 90 题，其中 51 题是路由题（2Wiki 30、HotpotQA 21）。它们多数写不出合乎文法的计划；写出了，也多半是把是非题写成比较或链式，例如把“X 是否早于 Y”写成 `Return: earlier #1 #2`，输出的是实体而不是 yes / no。合格题只有 39 题，占 0.433：即使合格题全部写出有效计划，计划有效率要到 0.50，还得在路由题上写出至少 6 个合乎文法的计划；第 1 轮 Qwen3 在路由题上只写出 2 个。所以照原题集，第 2 轮的 `stop` 线主要衡量题集的构成，而不是 k2 能否为 J1b 的题写出计划。
+- **2Wiki 的来源，以及为什么不引入新的偏差。**
+  1. 挑题只依据三项：冻结的 hkey 顺序（盐 `W1-1215-03-train`，2026-12-15 随提交 767a87f 写入代码，早于任何 K2 运行，与题目内容无关）；第 11.2 节的合格条件（冻结路由与金标段落是否齐全，与建 k1probe300 用同一个函数）；不与三份 train 清单重叠。不用准确率、覆盖率、段落内容、题目文字（路由规则之外）与生成文字，也不看第 1 轮的结果。规则是确定的，不经人工挑选；B 离线看不到 train。
+  2. 与 k1probe300 是同一个总体：k1probe300 是 hkey 顺序上的前 300 个合格题，新来源是同一顺序上 k1screen500 之后的合格题。hkey 是伪随机排列，两者都是同一合格总体的可交换样本。原题集的开头反而不是：那是第 300 个合格题之前剩下的不合格题（(e)）。
+  3. 不重叠、未用过：不碰 k1probe300（J1b 的题集）、k1screen500（第 1 阶段筛选用；15.0 写明 J1b 不用）与 k1tune100；k1confirm、第 10.2 节的 probe300 与各 eval 清单都在 dev，与 train 不相交。按第 11–15 节的记录，这些题此前没有作为题目用于任何运行：第 0 阶段的 T0 与 J1a 只用了 k1probe300，格式试跑第 1 轮只用了 k1tune100。
+  4. 规则的主体在看到计数之前就已写下：W1-1217-06（提交 59944f9）的 (e) 已把“k1tune100 中合格的前 30 题”列为更正的候选。本次只加第 2 步，因为 2Wiki 在 k1tune100 里没有合格题；第 2 步同样只按 hkey 顺序取，不看内容。
+  5. 第 2 轮是最后一轮，只判 `stop` 或冻结；第 2 轮的输出不再用来改示例或指令（(c)：至多两轮），所以这些题不会把信息带回示例。
+- **为什么不用 k1screen500（#25 提到的选项之一）。** 15.0 写明 J1b 不用 k1screen500；它留给第 1 阶段筛选，在格式试跑里先用掉一部分，会污染之后的筛选集。从它之后取，分布相同，又不碰它。
+- **两轮怎样比较。** 两轮的题集不同，两轮的计划有效率不能直接比。但第 1 轮较低的计划有效率为 0.356，低于 0.50：第 2 轮不判 `stop` 时，较低的计划有效率至少为 0.50，必然高于 0.356，只能判 `freeze_round2`；低于 0.50 时判 `stop`。所以不论题集是否更正，`freeze_round1` 都不会出现；比较规则（`fmt_decision`）一字不改，也不在新题集上重测第 1 轮的示例。fmtstats 的第 2 轮摘要另记两轮各自的题集规则与第 2 轮各数据集的题集哈希（`sets`）。
+- **不改的部分：** 判据与门槛（0.80、0.90、0.50）及至多两轮；示例与模板（第 2 轮用 (a) 登记的 W1-1217-06 版本）；计划文法、核验、连接与算子；段落的取法；第 1 轮的结果文件与摘要；k1probe300 与 J1a；第 2 轮的四卡命令（同 (c)，`R=2`）。
+- **实现（`scripts/k2_probe.py`）：**
+  - `fmt --round 2` 按新规格取题；`fmt --round 1` 不变。train 只读一遍：三份清单之外的题先算 hkey，用有界堆只留 hkey 最小的 30 个合格题（结果与“全部判合格、排序后取前 30 个”相同，单测按后者核对）。合格题不足 30 个，或有题建不出问题与段落时，报错停下（退出码 2），不跳过。
+  - fmt 的每条记录加 `fmt_set`：规则名、本数据集题集的 SHA-256（对按顺序排列的题号清单，写法同第 11.2 节的清单文件）与题数。fmtstats 第 2 轮核对：每条记录都带 `fmt_set`，规则为 `eligible_first`，同一数据集的三个臂与两个骨干只有一种，题数与记录相同；不符即报错（退出码 2）。W1-1217-07 之前的代码不写 `fmt_set`，用它跑的第 2 轮会在这里停下。
+  - `fmtsets --round 2` 打印第 2 轮的题集：合格分类、来源（`k1tune100` 与 `outside_lists` 各几题）、k1tune100 全部 100 题的合格分类、与第 1 轮重合的题数、SHA-256、段数，以及与 k1probe300 题面相同的题数（只报告，不用来挑题）；交叉计数只看该轮的结果。只读，不写文件，不含题号与文字。
+  - 单测 5 项（`tests/test_k2_probe.py`）：取法与定义逐个相同（有界堆满与不满两种情形）、不碰 k1probe300 与 k1screen500、合格题不足时报错、第 1 轮不变；k1tune100 没有合格题时全部取自清单之外；MuSiQue 的题与段落与第 1 轮相同；fmtstats 的 `fmt_set` 核对；`fmtsets --round 2`。在临时副本里故意改错 7 处（第 2 轮照旧取 k1tune100 的前 30 题、不排除 k1screen500、不判合格、hkey 取降序、fmtstats 不核对、有界堆的比较写反、MuSiQue 的补段清单截短），都能抓到。全套 411 项。
+- **CPU 核对（A 提交后、第 2 轮之前；厂内照做并回传）：**
+
+```bash
+python -m unittest discover -s tests -p "test_*.py"     # 预期 411 项通过；跳过数照实回传（#25 的执行环境为 1 项）
+python scripts/k2_probe.py fmtsets --round 2 --out-dir runs/c1/j1b_fmt > runs/c1/j1b_fmt.sets_r2.out.json
+```
+
+  - 预期（不符即停下回传，不开第 2 轮）：每个数据集 `n` 为 30，`eligibility` 为 {"ok": 30}，`n_items` 为 30，`skipped` 为 {}；`set.source`：2Wiki 为 k1tune100 0、outside_lists 30，HotpotQA 与 MuSiQue 为 k1tune100 30、outside_lists 0；`set.k1tune100_eligibility` 与 #25 的 `--first 100` 相同（2Wiki routed 100；HotpotQA routed 27、ok 73；MuSiQue ok 100）；`set.n_overlap_round1`：2Wiki 0、HotpotQA 9、MuSiQue 30；MuSiQue 的 `passages_per_question` 与第 1 轮 MuSiQue 各作业 `.out.json` 里的相同（题与段落都与第 1 轮相同）；`rounds` 为 {}。
+  - 记下三个 `set.sha256`：第 2 轮每个作业的 `.out.json`（`set.sha256`）与 `fmt.r2.summary.json`（`sets.round2`）里的哈希必须与它们相同。`n_question_text_in_k1probe300_report_only` 只报告。
+  - 推算几分钟：每个 train 读一遍。
+- **第 2 轮（四卡）：** 命令同 (c)，`R=2`；通过条件同 (c)，另要求 fmtstats 不因 `fmt_set` 报错。按 `decision` 走 15.0 的顺序：`freeze_round2` 时接着做 15.0 第 3 步，`stop` 时停下回报。
 
 ### 15.5 运行（check 只用 CPU；冒烟与正式运行占卡，显卡由厂内安排）
 
@@ -1983,6 +2019,7 @@ python scripts/k2_probe.py stats --prep-dir runs/c1/j1a --j1a-run-dir runs/c1/j1
     - 只完整运行一次；不为通过而放宽任何一条。
 11. **指南的改动**：只改本节，第 14 节及以前一字不改。
 12. **格式试跑第 1 轮判 `revise` 后的改动（W1-1217-06）。** 按 15.4 (c) 改一次计划指令与计划示例，登记与理由见 15.4 (d)；抽取侧、文法、核验、连接、算子、判据与门槛都不变。另加只报告的 `fmtsets`（15.4 (e)），不改任何判据。
+13. **格式试跑第 2 轮的题集更正（W1-1217-07；第 2 轮运行之前）。** 原为“两轮都用 k1tune100 每个数据集的前 30 题”，第 2 轮起改为 15.4 (f) 的题集：k1tune100 中合格的前 30 题，不足时从三份 train 清单之外的合格题按 hkey 顺序补足（按 #25 的计数，2Wiki 全部来自后者，MuSiQue 与第 1 轮相同）。理由：原题集里 51 / 90 是路由题，它们不在 J1b 的题集里，计划文法也不为它们设 yes / no 算子，第 2 轮的 `stop` 线会主要衡量题集而不是 k2。挑题只依据 hkey 顺序与第 11.2 节的合格条件；偏差分析、两轮比较的读法与 CPU 核对见 15.4 (f)。判据与门槛、示例与模板、文法、核验、连接、算子与段落的取法都不变。
 
 ### 15.10 已决定（W1-1217-05；用户授权 B 决定，理由如下）
 
@@ -2011,6 +2048,7 @@ W1-1217-04 列出的六项，用户授权 B 决定。决定与理由如下；报
    - 理由：(1) DL-1217-01 在 C1 建库之前就已获批，依据是 #18 的证据，不是看了 T0 之后的改动；(2) T0-K2 只决定“值不值得测”，J1b 用自己的 T2 判据在 ② 上直接测 k2 的产出，不依赖 T0-K2 的代理量；(3) 若定为“S_a < 0.30 就不做”，等于事后用一阶近似推翻已登记的判定，违反“看了结果不改判据”。代价：S_a < 0.30 时，论文要如实写明 T0-K2 的通过依赖来源改动。
 5. **格式试跑：做；四卡，两个骨干。** k1tune100 每个数据集前 30 题，只跑计划、逐页抽取与 k2cat；门槛与至多两轮的规则见 15.4 (c)；不看准确率。
    - 理由：不做的风险是 8B 模型写不出合乎文法的计划，k2 大面积不输出，J1b 测不出东西；而冒烟之后不准再改示例。格式试跑用 train 的 k1tune100，不碰 k1probe300，只看格式，不会把结果信息带进示例。代价每轮约 0.1–0.3 GPU 小时。
+   - 后记（W1-1217-07）：k1tune100 的开头多为路由题，与计划文法冲突（#25）；第 2 轮的题集已更正，见 15.4 (f)。
 6. **实现：在 W1-1217-05 内完成。** 文件与单测见 15.0。A 提交后，执行环境才能运行。
 
 **占卡不再需要用户逐次批准**（用户 2026-12-17 指示）。唯一的前置条件是：A 补下 SR-RAG 全文，B 核对没有致命重合；满足后厂内自行安排四卡。
@@ -2026,6 +2064,7 @@ W1-1217-04 列出的六项，用户授权 B 决定。决定与理由如下；报
 | `runs/c1/j1b.check.dry.out.json`、`runs/c1/j1b.check.out.json`、`runs/c1/j1b_smoke.check.out.json`（15.5 (a)） | 回传 |
 | 格式试跑（每一轮）：`runs/c1/j1b_fmt/fmt.r<轮>.summary.json`、`runs/c1/j1b_fmt.r<轮>.out.json`、`runs/c1/j1b_fmt/fmt.r<轮>.*.out.json` ×24 与各自 `.stderr.log` 的末 50 行 | 回传；只有计数、比例与哈希 |
 | `runs/c1/j1b_fmt.sets.out.json`、`runs/c1/j1b_fmt.sets100.out.json`（15.4 (e)，W1-1217-06） | 回传；只有计数 |
+| `runs/c1/j1b_fmt.sets_r2.out.json`（15.4 (f)，W1-1217-07；第 2 轮之前的 CPU 核对） | 回传；只有计数与哈希 |
 | 冒烟：`runs/c1/j1b_smoke/run.*.out.json` ×24 与各自 `.stderr.log` 的末 50 行；`runs/c1/j1b_smoke.stats.out.json`；`runs/c1/j1b_smoke/sc_k.json` 与 `runs/c1/j1b_smoke.sck.out.json` | 回传 |
 | 正式：`runs/c1/j1b/run.*.out.json` ×24 与各自 `.stderr.log` 的末 50 行；`j1a_sha256.json`；`j1b.summary.json`；6 个 `j1b.*.numeric.jsonl`；`runs/c1/j1b.stats.out.json` 与 `runs/c1/j1b.stats.stderr.log` 末 50 行 | 回传 |
 | `gpu_mem.j1b_smoke.csv`、`gpu_mem.j1b.csv` | 回传每卡最大值与实际每卡进程数 |

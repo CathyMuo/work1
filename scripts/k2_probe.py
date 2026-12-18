@@ -7,10 +7,14 @@
             run 重算的 ①–④ 与 rbm25（逐题对 J1a 的 numeric 文件；完整运行另对 j1.summary.json）、② 上的 exact_joinable
             比例（只报告）、K2 示例与模板的 SHA-256 是否与登记相同。--dry-run 只打印；不加时另把 J1a 文件的 SHA-256 写进
             <out-dir>/j1a_sha256.json（J1b 之前的一次；run 要求它存在，stats 用它核对 J1b 之后的一次）。
-  fmt       （GPU）15.4 (c) 格式试跑：k1tune100 每个数据集前 30 题，只跑计划、逐页抽取与拼接抽取，不计分。
-  fmtstats  （CPU）格式试跑的格式量与本轮的结论（freeze / revise / stop，规则见 15.4 (c)）。
-  fmtsets   （CPU，只报告；W1-1217-06 加，15.4 (e)）格式试跑用到的题按第 11.2 节的合格条件（与 k1probe300 同一判定）
-            分类计数，并与已有各轮的计划无效原因交叉计数。不改任何判据与结果文件，不写文件，不输出题号与文字。
+  fmt       （GPU）15.4 (c) 格式试跑：每个数据集 30 题，只跑计划、逐页抽取与拼接抽取，不计分。第 1 轮为 k1tune100 的前
+            30 题；第 2 轮为 15.4 (f) 的题集（W1-1217-07：k1tune100 中合格的前 30 题，不足时从三份 train 清单之外的合格题
+            按 hkey 顺序补足）。
+  fmtstats  （CPU）格式试跑的格式量与本轮的结论（freeze / revise / stop，规则见 15.4 (c)）；第 2 轮另核对每条记录都用
+            15.4 (f) 的同一题集。
+  fmtsets   （CPU，只报告；W1-1217-06 加，15.4 (e)；W1-1217-07 加 --round）某一轮的格式试跑题集按第 11.2 节的合格条件
+            （与 k1probe300 同一判定）分类计数，给出题集的来源、哈希与段数，并与该轮已有的计划无效原因交叉计数。不改任何
+            判据与结果文件，不写文件，不输出题号与文字。
   run       （GPU）每（数据集, 骨干[, 分片]）：k2（计划 + 逐页抽取）、k2cat、sc、iso、k2free 的全部读取。按块（--block 题）
             逐臂成批，可以跨题；每个臂一个结果文件，逐题一行；续跑按臂、按题跳过已写的题。
   sck       （CPU）冒烟之后：冒烟的五个数与 sc 的 k（15.5 (b)），写 <冒烟目录>/sc_k.json。
@@ -32,6 +36,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import heapq
 import json
 import os
 import random
@@ -70,8 +76,11 @@ FMT_STAGES = (PLAN, EXT, CAT)
 K2_STAGES = (PLAN, EXT, CAT, FREE)          # 记录里带 K2 示例与模板哈希的臂
 READER_STAGES = (FREE, SC, ISO)             # 读取器臂（生成规则与 J1a 相同）
 SC_K0, SC_K_MAX = 5, 20                     # 15.5 (b)：k 从 5 起，至多 20
-FMT_FIRST = 30                              # 15.4 (c)：k1tune100 每个数据集前 30 题
+FMT_FIRST = 30                              # 15.4 (c)：每个数据集 30 题（第 1 轮 k1tune100 的前 30 题；第 2 轮见 15.4 (f)）
 FMT_MUSIQUE_PASSAGES = 10                   # MuSiQue 格式试跑：本题金标段 + 清单中后面各题的金标段，补到 10 段
+# 15.4 (f)（W1-1217-07 登记，第 2 轮运行之前）：各轮题集的规则名与登记的任务
+FMT_SET_RULES = {1: "k1tune100_first", 2: "eligible_first"}
+FMT_SET_TASKS = {1: "W1-1217-05", 2: "W1-1217-07"}
 FMT_PLAN_MIN, FMT_FORMAT_MIN, FMT_STOP_PLAN = 0.80, 0.90, 0.50
 FMT_ROUNDS = (1, 2)
 ONE_PROC_GIB = 35.0                         # 单进程显存峰值超过即正式运行改为每卡 1 个进程
@@ -362,16 +371,18 @@ class Runner:
     """一个作业的读取：按块（block 题）逐臂成批，可以跨题；每个臂一个结果文件，逐题一行，写完即刷盘。
     臂的顺序：k2plan → k2ext → k2cat → sc → iso → k2free（后者要用前者的结果）。计划无效的题不抽取、k2cat 不读、
     k2free 不读（15.3 (a)），照样写一行（rows 为空，skipped 写明原因），以便逐题核对行数。
-    秒数：本块该臂的总秒数按各题的行数分摊；只报告，另用来定 sc 的 k（15.5 (b)）。"""
+    秒数：本块该臂的总秒数按各题的行数分摊；只报告，另用来定 sc 的 k（15.5 (b)）。
+    rec_extra：每条记录都加的固定字段（格式试跑写 fmt_set，见 15.4 (f)；run 不给，记录与原来相同）。"""
 
     def __init__(self, *, ds, bb, model, sess, tok, mem, paths, prior, stages, plan_demo, ext_demo, cat_demo,
-                 hashes, reader=None, k=None, row_chunk=24, long_chunk=8):
+                 hashes, reader=None, k=None, row_chunk=24, long_chunk=8, rec_extra=None):
         self.ds, self.bb, self.model = ds, bb, model
         self.sess, self.tok, self.mem = sess, tok, mem
         self.paths, self.stages = paths, tuple(stages)
         self.recs = {s: dict(prior.get(s, {})) for s in self.stages}
         self.plan_demo, self.ext_demo, self.cat_demo = plan_demo, ext_demo, cat_demo
         self.hashes, self.reader, self.k = hashes, reader, k
+        self.rec_extra = dict(rec_extra or {})
         self.row_chunk, self.long_chunk = row_chunk, long_chunk
         self.fn = {PLAN: self.do_plan, EXT: self.do_ext, CAT: self.do_cat, SC: self.do_sc, ISO: self.do_iso,
                    FREE: self.do_free}
@@ -404,6 +415,7 @@ class Runner:
             rec = {"dataset": self.ds, "backbone": self.bb, "model": self.model, "qid": q, "stage": stage,
                    "task": TASK, "rows": rows, "seconds": (sec * len(rows) / total) if total else 0.0,
                    "gpu_peak_gib": peak, "hashes": self.hashes}
+            rec.update(self.rec_extra)
             rec.update(extra.get(q, {}))
             append_jsonl(self.paths[stage], rec)
             self.recs[stage][q] = rec
@@ -554,7 +566,7 @@ def _fix_tail(path: str) -> None:
 
 def _run_job(args, *, label: str, ds: str, bb: str, shard, items: Sequence[dict], paths: Dict[str, str],
              stages: Sequence[str], demos: Tuple[str, str, str], hashes: dict, reader: Optional[str],
-             k: Optional[int], mdir: str, info_extra: dict) -> int:
+             k: Optional[int], mdir: str, info_extra: dict, rec_extra: Optional[dict] = None) -> int:
     exists = [s for s in stages if os.path.exists(paths[s])]
     if exists and not args.resume:
         raise InputError(f"结果文件已存在：{os.path.basename(paths[exists[0]])}（续跑加 --resume，否则换 --out-dir）")
@@ -577,7 +589,7 @@ def _run_job(args, *, label: str, ds: str, bb: str, shard, items: Sequence[dict]
     mem = bka._memory_hooks(torch)
     runner = Runner(ds=ds, bb=bb, model=bka.model_name(mdir), sess=sess, tok=tok, mem=mem, paths=paths, prior=prior,
                     stages=stages, plan_demo=demos[0], ext_demo=demos[1], cat_demo=demos[2], hashes=hashes,
-                    reader=reader, k=k, row_chunk=args.row_chunk, long_chunk=args.long_chunk)
+                    reader=reader, k=k, row_chunk=args.row_chunk, long_chunk=args.long_chunk, rec_extra=rec_extra)
     with torch.inference_mode():
         rc, stopped, done = runner.run(mine, args.block, args.stop_file, f"{label} {ds} {bb}")
     print(bka.dump_ascii(dict(status="error" if rc else ("stopped" if stopped else "ok"), n_done_this_run=dict(done),
@@ -609,7 +621,7 @@ def stage_run(args) -> int:
                                                 "rows_upper_bound_total": sum(2 * n + 3 + k for n in ns)})
 
 
-# ================================================================ fmt 与 fmtstats（15.4 (c)）
+# ================================================================ fmt 与 fmtstats（15.4 (c)；第 2 轮的题集见 15.4 (f)，W1-1217-07）
 def _clean_text(t) -> str:
     return c1m.clean(t)
 
@@ -648,27 +660,112 @@ def fmt_passages(ds: str, qids: Sequence[str], rows: Dict[str, dict], i: int) ->
     return [tp.gold_text(t, x) for t, x in out if t and x]
 
 
-def fmt_items(args, ds: str) -> Tuple[List[dict], dict]:
-    qids = tp.read_list_checked(args, ds, "k1tune100")
-    want = set(qids)
-    rows: Dict[str, dict] = {}
+def eligibility_of(args, row: dict, ds: str, q: str) -> str:
+    """第 11.2 节的合格条件，与建 k1probe300 同一判定 kd.probe_eligibility（"ok"、"routed"、"no_answer"、"unanswerable"、
+    "missing_paragraph"、"n_gold" 等）；字段结构读不到时记 "structure"（同 tax_probe.scan_train）。"""
     try:
-        for row in kd.iter_jsonl(tp.train_path(args, ds)):
-            if isinstance(row, dict) and str(row.get(args.id_field)) in want:
-                rows[str(row[args.id_field])] = row
-    except (OSError, kd.StructureError) as e:
-        raise InputError(f"{ds}/train.jsonl 读不到：{e}") from e
-    miss = [q for q in qids if q not in rows]
+        return kd.probe_eligibility(row, ds, q, args.question_field, args.answers_field)
+    except kd.StructureError:
+        return "structure"
+
+
+def _train_error(ds: str, e: Exception) -> InputError:
+    return InputError(f"{ds}/train.jsonl 读不到：{e}")
+
+
+def fmt_set(args, ds: str, rnd: int) -> Tuple[List[str], Dict[str, dict], dict]:
+    """格式试跑第 rnd 轮的题集（15.4 (c)(f)）。返回（L, rows, info）：本轮的题是 L 的前 first 个；L 也是 MuSiQue 补段用的
+    清单顺序；rows 含 L 中各题在 train 里的行；info 只有规则名、计数与哈希，不含题号与文字。
+      第 1 轮（W1-1217-05）：L = k1tune100。
+      第 2 轮（W1-1217-07，15.4 (f)）：先取 k1tune100 中合格的题（eligibility_of 为 ok，按清单顺序）；不足 first 题时，
+        再取 train 中不在 k1probe300、k1tune100、k1screen500 里的合格题，按 hkey(SALT_TRAIN) 升序补足。够 first 题时，
+        L 为 k1tune100 中合格的全部题（MuSiQue 的题都合格时，L 与第 1 轮的相同），否则 L 为补足后的 first 题。挑题只依据
+        冻结路由与合格条件，以及与三份清单不重叠；不看准确率、覆盖率、段落、题目与生成文字。
+        train 只读一遍：清单之外的题先算 hkey，用有界堆只留 hkey 最小的 first 个合格题；堆满后 hkey 不小于堆中最大者的
+        题不再判合格（结果与“全部判合格、排序后取前 first 个”相同，单测按后者核对）。"""
+    first = args.first
+    tune = tp.read_list_checked(args, ds, "k1tune100")
+    tune_set = set(tune)
+    path = tp.train_path(args, ds)
+    rows: Dict[str, dict] = {}
+    if rnd == 1:
+        try:
+            for row in kd.iter_jsonl(path):
+                if isinstance(row, dict) and str(row.get(args.id_field)) in tune_set:
+                    rows[str(row[args.id_field])] = row
+        except (OSError, kd.StructureError) as e:
+            raise _train_error(ds, e) from e
+    else:
+        probe_set = set(tp.read_list_checked(args, ds, "k1probe300"))
+        excl = tune_set | probe_set | set(tp.read_list_checked(args, ds, "k1screen500"))
+        heap: List[Tuple[int, str]] = []          # (−hkey, 题号)：清单之外 hkey 最小的 first 个合格题
+        cand: Dict[str, dict] = {}                # 堆中各题的行
+        probe_text, seen = set(), set()
+        try:
+            for row in kd.iter_jsonl(path):
+                if not isinstance(row, dict) or args.id_field not in row:
+                    raise InputError(f"{ds}/train.jsonl 有行缺少 {args.id_field} 字段")
+                q = str(row[args.id_field])
+                if q in seen:
+                    raise InputError(f"{ds}/train.jsonl 中题号 {q} 重复")
+                seen.add(q)
+                if q in tune_set:
+                    rows[q] = row
+                elif q in probe_set:
+                    probe_text.add(normalize_answer(str(row.get(args.question_field) or "")))
+                elif q not in excl:
+                    key = kd.hkey(kd.SALT_TRAIN, ds, q)
+                    if len(heap) >= first and key >= -heap[0][0]:
+                        continue
+                    if eligibility_of(args, row, ds, q) != "ok":
+                        continue
+                    cand[q] = row
+                    if len(heap) < first:
+                        heapq.heappush(heap, (-key, q))
+                    else:
+                        cand.pop(heapq.heapreplace(heap, (-key, q))[1])
+        except (OSError, kd.StructureError) as e:
+            raise _train_error(ds, e) from e
+    miss = [q for q in tune if q not in rows]
     if miss:
         raise InputError(f"{ds}：k1tune100 中 {len(miss)} 题在 train 里找不到")
+    if rnd == 1:
+        L = tune
+        info = {"rule": FMT_SET_RULES[1], "registered": FMT_SET_TASKS[1],
+                "source": {"k1tune100": min(first, len(L)), "outside_lists": 0}}
+    else:
+        why = {q: eligibility_of(args, rows[q], ds, q) for q in tune}
+        e_tune = [q for q in tune if why[q] == "ok"]
+        tail = [q for _, q in sorted((-nk, q) for nk, q in heap)]          # hkey 升序
+        need = max(0, first - len(e_tune))
+        if len(tail) < need:
+            raise InputError(f"{ds}：合格题不足 {first} 个（k1tune100 中 {len(e_tune)} 个，三份 train 清单之外 "
+                             f"{len(tail)} 个）：停止并报告")
+        L = e_tune + tail[:need] if need else e_tune
+        rows.update({q: cand[q] for q in tail[:need]})
+        round1 = set(tune[:first])
+        info = {"rule": FMT_SET_RULES[2], "registered": FMT_SET_TASKS[2],
+                "source": {"k1tune100": first - need, "outside_lists": need},
+                "k1tune100_eligibility": dict(Counter(why.values())),
+                "n_overlap_round1": sum(1 for q in L[:first] if q in round1),
+                "n_question_text_in_k1probe300_report_only": sum(
+                    1 for q in L[:first] if normalize_answer(str(rows[q].get(args.question_field) or "")) in probe_text)}
+    chosen = L[:first]
+    info.update(n=len(chosen), sha256=hashlib.sha256(kd.list_bytes(chosen)).hexdigest())
+    return L, rows, info
+
+
+def fmt_build(ds: str, L: Sequence[str], rows: Dict[str, dict], first: int, question_field: str
+              ) -> Tuple[List[dict], dict]:
+    """L 的前 first 题：问题与段落（fmt_passages）。题面为空、结构读不到或没有段落的题跳过并计数。"""
     items, skipped = [], Counter()
-    for i, q in enumerate(qids[: args.first]):
-        question = rows[q].get(args.question_field)
+    for i, q in enumerate(L[:first]):
+        question = rows[q].get(question_field)
         if not isinstance(question, str) or not question.strip():
             skipped["question"] += 1
             continue
         try:
-            ps = fmt_passages(ds, qids, rows, i)
+            ps = fmt_passages(ds, L, rows, i)
         except kd.StructureError:
             skipped["structure"] += 1
             continue
@@ -676,9 +773,18 @@ def fmt_items(args, ds: str) -> Tuple[List[dict], dict]:
             skipped["no_passages"] += 1
             continue
         items.append({"dataset": ds, "qid": q, "question": question, "c2": ps})
-    meta = {"n_list": len(qids), "n_first": min(args.first, len(qids)), "n_items": len(items),
+    meta = {"n_list": len(L), "n_first": min(first, len(L)), "n_items": len(items),
             "skipped": dict(skipped), "passages_per_question": _dist(len(x["c2"]) for x in items)}
     return items, meta
+
+
+def fmt_items(args, ds: str) -> Tuple[List[dict], dict]:
+    """本轮（args.round）的题与段落。第 2 轮的题都合格，不应有题被跳过；有则报错停下，不跳过（15.4 (f)）。"""
+    L, rows, info = fmt_set(args, ds, args.round)
+    items, meta = fmt_build(ds, L, rows, args.first, args.question_field)
+    if args.round == 2 and meta["skipped"]:
+        raise InputError(f"{ds}：第 2 轮的题集里有题建不出问题或段落（{meta['skipped']}）：合格题不应如此，停止并报告")
+    return items, dict(meta, set=info)
 
 
 def stage_fmt(args) -> int:
@@ -688,9 +794,11 @@ def stage_fmt(args) -> int:
     plan_demo, ext_demo, cat_demo, hashes = k2_demos(args, ds)
     mdir = bka.model_dir_checked()
     paths = {s: bka.stage_path(args.out_dir, f"fmt.r{args.round}.{s}", ds, bb, shard) for s in FMT_STAGES}
+    fs = meta["set"]
     return _run_job(args, label=f"fmt r{args.round}", ds=ds, bb=bb, shard=shard, items=items, paths=paths,
                     stages=FMT_STAGES, demos=(plan_demo, ext_demo, cat_demo), hashes=hashes, reader=None, k=None,
-                    mdir=mdir, info_extra={"round": args.round, **meta})
+                    mdir=mdir, info_extra={"round": args.round, **meta},
+                    rec_extra={"fmt_set": {"rule": fs["rule"], "sha256": fs["sha256"], "n": fs["n"]}})
 
 
 def _merge_counts(dst: dict, src: dict) -> dict:
@@ -750,13 +858,25 @@ def fmt_decision(rnd: int, rates_by_bb: Dict[str, dict], prev_plan_min: Optional
     return {"decision": d, "plan_valid_min": pmin, "extract_format_min": fmin, "prev_round_plan_valid_min": prev_plan_min}
 
 
+def round2_set_of(ds: str, bb: str, recs: Dict[str, Dict[str, dict]], prev: Optional[dict]) -> dict:
+    """第 2 轮（15.4 (f)）的实现检查：每条记录都带 fmt_set，规则为 eligible_first，三个臂与两个骨干只有一种，题数与
+    记录相同。W1-1217-07 之前的代码不写 fmt_set，用它跑的第 2 轮在这里报错。"""
+    got = {json.dumps(x.get("fmt_set"), sort_keys=True) for s in FMT_STAGES for x in recs[s].values()}
+    fs = json.loads(got.pop()) if len(got) == 1 else None
+    if (not isinstance(fs, dict) or fs.get("rule") != FMT_SET_RULES[2] or fs.get("n") != len(recs[PLAN])
+            or (prev is not None and fs != prev)):
+        raise InputError(f"格式试跑第 2 轮 {ds}/{bb} 的记录不是用 15.4 (f) 的同一题集跑的（fmt_set 缺失、规则不符、不止一种"
+                         f"或题数不符；W1-1217-07 之前的代码不写 fmt_set）：停止并报告")
+    return fs
+
+
 def stage_fmtstats(args) -> int:
     dss, bbs = _uniq(args.datasets), _uniq(args.backbones)
     r = args.round
     spath = os.path.join(args.out_dir, f"fmt.r{r}.summary.json")
     if os.path.exists(spath) and not args.dry_run:
         raise InputError(f"fmt.r{r}.summary.json 已存在：不覆盖")
-    cells, pooled, hashes = [], {}, set()
+    cells, pooled, hashes, sets = [], {}, set(), {}
     for ds in dss:
         for bb in bbs:
             recs = {s: bka.read_records(bka.stage_files(args.out_dir, f"fmt.r{r}.{s}", ds, bb))[0] for s in FMT_STAGES}
@@ -764,6 +884,8 @@ def stage_fmtstats(args) -> int:
                 raise InputError(f"格式试跑第 {r} 轮 {ds}/{bb} 不齐（三个臂的题不一致或没有结果）：先跑完")
             for s in FMT_STAGES:
                 hashes.update(json.dumps(x.get("hashes"), sort_keys=True) for x in recs[s].values())
+            if r == 2:
+                sets[ds] = round2_set_of(ds, bb, recs, sets.get(ds))
             c = fmt_counts(recs)
             cells.append({"dataset": ds, "backbone": bb, "counts": c, "rates": fmt_rates(c)})
             _merge_counts(pooled.setdefault(bb, {}), c)
@@ -780,65 +902,55 @@ def stage_fmtstats(args) -> int:
                "thresholds": {"plan_min": FMT_PLAN_MIN, "format_min": FMT_FORMAT_MIN, "stop_plan": FMT_STOP_PLAN},
                "per_backbone": {bb: {"counts": pooled[bb], "rates": rates_by_bb[bb]} for bb in bbs}, "cells": cells,
                "decision": fmt_decision(r, rates_by_bb, prev)}
+    if r == 2:
+        # 15.4 (f)：两轮的题集不同（第 1 轮 k1tune100 的前 30 题）。第 1 轮较低的计划有效率低于 0.50 时，第 2 轮只要不判
+        # stop，就必然判 freeze_round2；比较规则（fmt_decision）不改。这里只记下两轮各自的题集规则与第 2 轮的哈希。
+        summary["sets"] = {"round1_rule": FMT_SET_RULES[1], "round2": sets}
     if not args.dry_run:
         bka.write_atomic(spath, bka.dump_ascii(summary))
     print(bka.dump_ascii(summary))
     return EXIT_OK
 
 
-# ================================================================ fmtsets（15.4 (e)；W1-1217-06 加；CPU，只报告）
+# ================================================================ fmtsets（15.4 (e)；W1-1217-06 加，W1-1217-07 加 --round；CPU，只报告）
 FMTSETS_TASK = "W1-1217-06"
 
 
-def fmt_eligibility(args, ds: str) -> Tuple[List[str], Dict[str, str]]:
-    """格式试跑用到的题（k1tune100 的前 first 题，顺序同 fmt_items）按第 11.2 节的合格条件分类：与建 k1probe300 时
-    同一个判定 kd.probe_eligibility（"ok"、"routed"、"unanswerable"、"missing_paragraph"、"n_gold" 等；字段结构读不到
-    时记 "structure"，同 tax_probe.scan_train）。返回（这些题号, 题号 → 原因）。"""
-    qids = tp.read_list_checked(args, ds, "k1tune100")[: args.first]
-    want = set(qids)
-    rows: Dict[str, dict] = {}
-    try:
-        for row in kd.iter_jsonl(tp.train_path(args, ds)):
-            if isinstance(row, dict) and str(row.get(args.id_field)) in want:
-                rows[str(row[args.id_field])] = row
-    except (OSError, kd.StructureError) as e:
-        raise InputError(f"{ds}/train.jsonl 读不到：{e}") from e
-    miss = [q for q in qids if q not in rows]
-    if miss:
-        raise InputError(f"{ds}：k1tune100 中 {len(miss)} 题在 train 里找不到")
-    why: Dict[str, str] = {}
-    for q in qids:
-        try:
-            why[q] = kd.probe_eligibility(rows[q], ds, q, args.question_field, args.answers_field)
-        except kd.StructureError:
-            why[q] = "structure"
-    return qids, why
+def fmt_eligibility(args, ds: str) -> Tuple[List[str], Dict[str, str], dict, dict]:
+    """第 args.round 轮的格式试跑题（fmt_set 的前 first 题，顺序同 fmt_items）按第 11.2 节的合格条件分类（eligibility_of，
+    与建 k1probe300 同一判定）。返回（这些题号, 题号 → 原因, 题集的 info, 建段落的计数）。"""
+    L, rows, info = fmt_set(args, ds, args.round)
+    qids = L[: args.first]
+    _, meta = fmt_build(ds, L, rows, args.first, args.question_field)
+    return qids, {q: eligibility_of(args, rows[q], ds, q) for q in qids}, info, meta
 
 
 def stage_fmtsets(args) -> int:
-    """15.4 (e)：每个数据集，格式试跑用到的题按合格条件的分类计数；out-dir 里已有某轮某骨干的计划结果时，另给
-    （合格原因 → 计划无效原因 → 题数）的交叉计数（该轮没有这一题的记录时记 "absent"）。只读、只打印，不写文件；
-    输出只有计数，不含题号与文字。"""
+    """15.4 (e)(f)：每个数据集，第 --round 轮的格式试跑题（第 1 轮 k1tune100 的前 first 题；第 2 轮 15.4 (f) 的题集）按
+    合格条件的分类计数，题集的来源、哈希与段数；out-dir 里已有该轮某骨干的计划结果时，另给（合格原因 → 计划无效原因 →
+    题数）的交叉计数（没有这一题的记录时记 "absent"）。只读、只打印，不写文件；输出只有计数与哈希，不含题号与文字。"""
     dss, bbs = _uniq(args.datasets), _uniq(args.backbones)
-    out = {"status": "ok", "stage": "fmtsets", "guide": "15.4e", "task": FMTSETS_TASK, "first": args.first,
+    r = args.round
+    out = {"status": "ok", "stage": "fmtsets", "guide": "15.4e", "task": FMTSETS_TASK, "round": r, "first": args.first,
            "datasets": {}}
     for ds in dss:
-        qids, why = fmt_eligibility(args, ds)
-        cell = {"n": len(qids), "eligibility": dict(Counter(why.values())), "rounds": {}}
-        for r in FMT_ROUNDS:
-            per_bb = {}
-            for bb in bbs:
-                files = bka.stage_files(args.out_dir, f"fmt.r{r}.{PLAN}", ds, bb)
-                if not files:
-                    continue
-                recs = bka.read_records(files)[0]
-                tab: Dict[str, Counter] = {}
-                for q in qids:
-                    reason = str(recs[q].get("plan_reason")) if q in recs else "absent"
-                    tab.setdefault(why[q], Counter())[reason] += 1
-                per_bb[bb] = {e: dict(c) for e, c in tab.items()}
-            if per_bb:
-                cell["rounds"][str(r)] = per_bb
+        qids, why, info, meta = fmt_eligibility(args, ds)
+        cell = {"n": len(qids), "eligibility": dict(Counter(why.values())), "set": info,
+                "n_items": meta["n_items"], "skipped": meta["skipped"],
+                "passages_per_question": meta["passages_per_question"], "rounds": {}}
+        per_bb = {}
+        for bb in bbs:
+            files = bka.stage_files(args.out_dir, f"fmt.r{r}.{PLAN}", ds, bb)
+            if not files:
+                continue
+            recs = bka.read_records(files)[0]
+            tab: Dict[str, Counter] = {}
+            for q in qids:
+                reason = str(recs[q].get("plan_reason")) if q in recs else "absent"
+                tab.setdefault(why[q], Counter())[reason] += 1
+            per_bb[bb] = {e: dict(c) for e, c in tab.items()}
+        if per_bb:
+            cell["rounds"][str(r)] = per_bb
         out["datasets"][ds] = cell
     print(bka.dump_ascii(out))
     return EXIT_OK
@@ -1256,10 +1368,12 @@ def build_parser() -> argparse.ArgumentParser:
     common(p, fmt_dir)
     run_opts(p)
     p.add_argument("--round", type=int, choices=FMT_ROUNDS, required=True)
-    p.add_argument("--first", type=bka._pos_int, default=FMT_FIRST, help="k1tune100 的前 n 题（默认 30）")
+    p.add_argument("--first", type=bka._pos_int, default=FMT_FIRST,
+                   help="本轮题集的前 n 题（默认 30；第 1 轮为 k1tune100 的前 n 题，第 2 轮见 15.4 (f)）")
     p.add_argument("--ids-dir", default=None, help="题号清单目录；默认 $STEPRAG_DATA_DIR/qids")
     p.add_argument("--id-field", default="id")
     p.add_argument("--question-field", default="question")
+    p.add_argument("--answers-field", default="golden_answers")
 
     p = sub.add_parser("fmtstats", help="15.4 (c)：格式试跑的格式量与结论（CPU）")
     common(p, fmt_dir)
@@ -1270,7 +1384,9 @@ def build_parser() -> argparse.ArgumentParser:
                                        "（CPU；只报告，不写文件）")
     p.add_argument("--out-dir", default=fmt_dir, help=f"格式试跑的结果目录，只读（默认 {fmt_dir}）")
     sets(p)
-    p.add_argument("--first", type=bka._pos_int, default=FMT_FIRST, help="k1tune100 的前 n 题（默认 30，同 fmt）")
+    p.add_argument("--round", type=int, choices=FMT_ROUNDS, default=1,
+                   help="看哪一轮的题集（默认 1：k1tune100 的前 n 题；2：15.4 (f) 的题集）；交叉计数只看这一轮的结果")
+    p.add_argument("--first", type=bka._pos_int, default=FMT_FIRST, help="本轮题集的前 n 题（默认 30，同 fmt）")
     p.add_argument("--ids-dir", default=None, help="题号清单目录；默认 $STEPRAG_DATA_DIR/qids")
     p.add_argument("--id-field", default="id")
     p.add_argument("--question-field", default="question")
