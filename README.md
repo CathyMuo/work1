@@ -65,6 +65,7 @@ scripts/
   n2_probe.py       N2 的 D0 / D1 / D2：失分复诊、检索层检验、四卡读取与判定（diag / cover / run / stats，第 12 节）
   e5_dense.py       E5（e5-base-v2）精确内积索引与检索服务（selftest / build / merge / verify / serve，第 12.3 节）
   c1_corpus.py      C1：用各数据集自带的段落建语料，并核对 BM25 接口接的是哪个库（build / check-index，第 13 节）
+  cpu_batch.py      CPU 批：甲的可达性分解、T0-①′、T0-②（check / run，零 GPU，第 16 节）
 k1probe/            K1 第 0 阶段的检验代码（只推理，不改 steprag/ 的冻结规则）
   chains.py         页面、锚点、连边、链枚举、先验与选链
   batchgen.py       成批生成（每行与 generate_plain 的停止与收尾规则相同）与按行种子的温度采样
@@ -79,6 +80,11 @@ n2probe/            N2（BM25 换成 E5）的检验代码（只推理，不改 s
   arms.py           D1、D2 的上下文（P0、C8、C）与臂（RS 的种子、Oracle 段落）
   dense.py          E5 配方、分片、fp16 向量文件、精确内积检索（纯 Python 参考与 torch 实现）、接口格式、建索引主循环
   c1.py             C1 的建库规则（段落读法、去重、段号与格式、建库记录与核对）与 D0 的 C1 检查
+cpubatch/           CPU 批的规则与门槛（零 GPU，只做诊断，不改 steprag/ 的冻结规则）
+  mentions.py       C1 库的扫描、标题词典的最长匹配、页面之间的提及
+  jia.py            甲：缺页的正向与反向可达
+  chainreach.py     T0-①′：已知金标桥值时的链级可达率
+  recur.py          T0-②：跨题复现率与神谕上界
 tests/              单元测试（只用 CPU；只用标准库，装了 torch、faiss 时另跑三项对照）
 EXPERIMENT_GUIDE.md 实验步骤指南
 ```
