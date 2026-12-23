@@ -1,0 +1,130 @@
+{
+ "train": {
+  "look_at_obj_in_light": {
+   "n": 308,
+   "sha256": "55b2ca36d885c87c1add3a25218bb1b93ba00f722fc2930c6722f122b58cc0fb",
+   "steps": 1116
+  },
+  "pick_and_place_simple": {
+   "n": 790,
+   "sha256": "e60f678eaa329366ea2ab07a117534964d02dca948ba168eb3fece306f787f82",
+   "steps": 3278
+  },
+  "pick_clean_then_place_in_recep": {
+   "n": 650,
+   "sha256": "c87da1bd769ba9a8de4396035d79e53534ae0ab246893b602b1505f5eabfcb0f",
+   "steps": 4067
+  },
+  "pick_cool_then_place_in_recep": {
+   "n": 533,
+   "sha256": "53f6ca1aaf6c9add3b6a5789cb7de23940e2fbd88e01960071090cc61bd06763",
+   "steps": 3284
+  },
+  "pick_heat_then_place_in_recep": {
+   "n": 459,
+   "sha256": "e08fa6f329a7c02a0e310ec718e667a6f6582aeec5c5ee6556cbd17ce4bbcf2a",
+   "steps": 2866
+  },
+  "pick_two_obj_and_place": {
+   "n": 813,
+   "sha256": "3bde6bae3ab6e6ad8ac44e63ad634579f241736bea9e23a46db4c8bacb99d5b0",
+   "steps": 6724
+  }
+ },
+ "valid_seen": {
+  "look_at_obj_in_light": {
+   "n": 13,
+   "sha256": "dc3b61aa349933b7451cee56092ee24244aaa0ac0bac2167dcf68fb4b8dfa14f",
+   "steps": 46
+  },
+  "pick_and_place_simple": {
+   "n": 35,
+   "sha256": "049e02e2eaf760b0cbafdfbbc4233ba6e145bfee9879d64bd1491fc4cfb26f9f",
+   "steps": 146
+  },
+  "pick_clean_then_place_in_recep": {
+   "n": 27,
+   "sha256": "c57d244e32107485e11c48f44813d609db34986404654214d50ab712591e5c4b",
+   "steps": 170
+  },
+  "pick_cool_then_place_in_recep": {
+   "n": 25,
+   "sha256": "88d44928b98fdb5fe79ffdc54305814960021381e84ecf81d14dc602c8c9552e",
+   "steps": 154
+  },
+  "pick_heat_then_place_in_recep": {
+   "n": 16,
+   "sha256": "e399db02dda406811f1427f96b9f208d531515685523db82e87f3b19abb42b4e",
+   "steps": 102
+  },
+  "pick_two_obj_and_place": {
+   "n": 24,
+   "sha256": "67e938ec04e98ccc2a26955a367aceb1569ff0cfc3d53f7c65bd9ad472fa9556",
+   "steps": 194
+  }
+ },
+ "valid_train": {
+  "look_at_obj_in_light": {
+   "n": 19,
+   "sha256": "36c550d3cbfbe3c4e1f5e3313255232084432c73e68f442e256cd4b0f35ba62a",
+   "steps": 68
+  },
+  "pick_and_place_simple": {
+   "n": 46,
+   "sha256": "9369d6584fe801a1e5cfa13bfc4d1527869d72c7798388f50cefd5fb415e67ff",
+   "steps": 191
+  },
+  "pick_clean_then_place_in_recep": {
+   "n": 37,
+   "sha256": "8f2dde29864e162ecbe4ea8d8b49ff85c212194c8ef8b7a8accb3eaef955e6c1",
+   "steps": 232
+  },
+  "pick_cool_then_place_in_recep": {
+   "n": 28,
+   "sha256": "db70bb716fa3c103ac6cd3afdd1d50b922995ea0169b90077c25ba911139e734",
+   "steps": 172
+  },
+  "pick_heat_then_place_in_recep": {
+   "n": 25,
+   "sha256": "e40e1fe3cd57af709f1aeb91d5e4aa37597b2a5f42de8e173eba4c2793335ff4",
+   "steps": 163
+  },
+  "pick_two_obj_and_place": {
+   "n": 45,
+   "sha256": "bfb0c7e1fda3e1013b85093e853d77a7985d84cc2a31d4c5d4e8c3ce3efd1f6a",
+   "steps": 368
+  }
+ },
+ "valid_unseen": {
+  "look_at_obj_in_light": {
+   "n": 18,
+   "sha256": "9b4431ed59501e52e69c99c0402a1dfb2552a894d3c284e61774179b9ee7fc83",
+   "steps": 68
+  },
+  "pick_and_place_simple": {
+   "n": 24,
+   "sha256": "c3bb86e53e5b35bc5523f4ff07a3c88c51a7565ef94410ef7318567f33126b84",
+   "steps": 110
+  },
+  "pick_clean_then_place_in_recep": {
+   "n": 31,
+   "sha256": "aeaca7eada37a3830126542c9c7d8b3000d170d872ff786ad0599637ca15f8af",
+   "steps": 196
+  },
+  "pick_cool_then_place_in_recep": {
+   "n": 21,
+   "sha256": "040cae05d5270cfa7b0afdef9a5296c26e24cb5fb27e87b8651dd419fc0d350b",
+   "steps": 128
+  },
+  "pick_heat_then_place_in_recep": {
+   "n": 23,
+   "sha256": "36e5628b54187b075d1f6a8d315f3a3aa70c49dca86c00760c475d1db60b7d8f",
+   "steps": 139
+  },
+  "pick_two_obj_and_place": {
+   "n": 17,
+   "sha256": "357fabcf97a91145be95a32beb4cf30096a7e1332294518c119b85e9cf34660a",
+   "steps": 147
+  }
+ }
+}

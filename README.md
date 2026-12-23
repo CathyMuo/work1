@@ -4,7 +4,10 @@ StepRead 是检索增强问答的一种**读取**方法：不把检索到的段�
 每写一句话，各分支先在共同的已写前缀之后各自试写一小段，再由“这段证据让这一句多出多少把握”最大的那条分支
 把整句写完，写下的句子追加到所有分支的前缀里。每一句都带出处段落。
 
-本仓库**只做推理，不含任何训练代码**；推理通过 HuggingFace 风格的接口完成，后端可替换。
+StepRead **只做推理，不训练**；推理通过 HuggingFace 风格的接口完成，后端可替换。
+
+仓库里另有一项独立的实验：`agentrl/` 是智能体强化学习的训练预实验（四卡），有自己的环境、数据和指南，
+见 [AGENTRL_GUIDE_FACTORY.md](AGENTRL_GUIDE_FACTORY.md)。它与 StepRead 互不依赖，下面各节除单独说明外都只讲 StepRead。
 
 ## 方法（规则 S1–S8，冻结）
 
@@ -85,8 +88,10 @@ cpubatch/           CPU 批的规则与门槛（零 GPU，只做诊断，不改 
   jia.py            甲：缺页的正向与反向可达
   chainreach.py     T0-①′：已知金标桥值时的链级可达率
   recur.py          T0-②：跨题复现率与神谕上界
-tests/              单元测试（只用 CPU；只用标准库，装了 torch、faiss 时另跑三项对照）
+agentrl/            智能体强化学习预实验（独立；训练代码与收入的第三方代码都在这里，来源见 agentrl/third_party/SOURCES.md）
+tests/              单元测试（只用 CPU；只用标准库，装了 torch、faiss 时另跑几项对照；test_agentrl_*.py 属于 agentrl）
 EXPERIMENT_GUIDE.md 实验步骤指南
+AGENTRL_GUIDE_FACTORY.md 智能体强化学习预实验的执行指南
 ```
 
 ## 运行
@@ -104,6 +109,7 @@ EXPERIMENT_GUIDE.md 实验步骤指南
 - 这是最小实现：只含 StepRead 与 Single（草稿）；其余对照臂尚未加入。
 - GPU 部分（`steprag/lm.py` 的 HuggingFace 实现、`scripts/smoke.py`、`scripts/run_steprag.py`）尚未在 GPU 上运行过，
   冒烟脚本里的抽查用来核对缓存路径与完整重算是否一致。
+- `agentrl/` 的单元测试已在 CPU 上用假模型和假环境跑通；真实的 vLLM、FSDP、Ray 与 ALFWorld 部分尚未运行过，由指南里的自检和分级冒烟核对。
 - 本仓库不包含任何数据、模型权重、检索索引、运行记录或结果。
 
 ## 许可证
@@ -111,3 +117,6 @@ EXPERIMENT_GUIDE.md 实验步骤指南
 代码以 MIT 许可证发布，见 `LICENSE`。
 
 `steprag/examples/fewshot_examples.json` 中的示例取自 DRAGIN（Apache-2.0，<https://github.com/CathyMuo/DRAGIN-EXP>）。该文件保留来源信息，并遵守 Apache-2.0 的署名要求。
+
+`agentrl/third_party/` 收入了 verl-agent（Apache-2.0，<https://github.com/langfengQ/verl-agent>）的一部分，并用到 SMRC-SD（Apache-2.0，<https://github.com/liujunzhuo/SMRC-SD>）的一处改动；
+`agentrl/alf_text.py` 改写自 verl-agent。这些文件仍按 Apache-2.0 发布，许可证全文、版权声明和逐文件改动见 `agentrl/third_party/` 下的 `LICENSE`、`Notice.txt` 和 `SOURCES.md`。

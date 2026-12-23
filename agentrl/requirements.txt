@@ -1,0 +1,18 @@
+# agentrl 训练环境（Python 3.10，独立环境，不要装进已有环境）。安装顺序与替代办法见 AGENTRL_GUIDE_FACTORY.md 第二节
+torch==2.6.0            # 用 cu124 的包；不要让其它包把它换掉
+vllm==0.8.5.post1
+transformers==4.51.1
+tensordict==0.9.1
+ray==2.60.0             # 2.41 以上都可以
+compressed-tensors==0.9.3
+xformers==0.0.29.post2
+accelerate
+omegaconf
+codetiming
+psutil
+pandas
+packaging
+numpy<2.3
+flash-attn==2.7.4.post1 # 装不上时不装，运行前设 AGENTRL_ATTN=sdpa
+alfworld==0.4.2
+textworld==1.6.2
