@@ -8,12 +8,12 @@ scalar_advantages 是一份不依赖 torch 的对照实现，只用于自检和�
 import math
 from types import SimpleNamespace
 
-import numpy as np
-
 SUCCESS = "success"
 
 
 def _objects(items):
+    import numpy as np
+
     out = np.empty(len(items), dtype=object)
     for i, x in enumerate(items):
         out[i] = x
@@ -22,6 +22,8 @@ def _objects(items):
 
 def rows_from_groups(groups, success_reward):
     """一步一行。返回 SimpleNamespace(non_tensor_batch=…, steps=[Step])，字段名与官方一致。"""
+    import numpy as np
+
     steps, cols = [], {k: [] for k in ("uid", "traj_uid", "anchor_obs", "next_obs", "text_actions", "is_action_valid", "rewards", "episode_rewards")}
     for gi, group in enumerate(groups):
         for ei, ep in enumerate(group):
@@ -87,8 +89,8 @@ def _normalize(scores, keys, single_mean_zero, eps=1e-6):
         if len(v) == 1:
             stat[k] = (0.0 if single_mean_zero else v[0], 1.0)
         else:
-            m = sum(v) / len(v)
-            stat[k] = (m, math.sqrt(sum((x - m) ** 2 for x in v) / (len(v) - 1)))
+            m = v[0] if all(x == v[0] for x in v) else math.fsum(v) / len(v)
+            stat[k] = (m, math.sqrt(math.fsum((x - m) ** 2 for x in v) / (len(v) - 1)))
     return [(s - stat[k][0]) / (stat[k][1] + eps) for s, k in zip(scores, keys)]
 
 

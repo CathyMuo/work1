@@ -28,6 +28,11 @@ def _serve(conn, factory):
         except (EOFError, OSError):
             return
         if msg[0] == "quit":
+            if game is not None:
+                try:
+                    game.close()
+                except Exception:
+                    pass
             return
         try:
             if msg[0] == "start":
@@ -50,7 +55,8 @@ def _serve(conn, factory):
 class EnvPool:
     """start/step 只负责发出去，collect 一次收齐。返回 {槽位: ("ok", 内容) 或 ("err", 说明)}。"""
 
-    def __init__(self, n, factory="agentrl.alf_env:open_game", start_timeout=START_TIMEOUT, step_timeout=STEP_TIMEOUT, method="forkserver"):
+    def __init__(self, n, factory="agentrl.alf_env:open_game", start_timeout=START_TIMEOUT, step_timeout=STEP_TIMEOUT,
+                 method="forkserver", graceful_close=False):
         self.n = int(n)
         self.factory = factory
         self.timeouts = {"start": start_timeout, "step": step_timeout}
@@ -62,6 +68,7 @@ class EnvPool:
         self.opened = [0] * self.n
         self.pending = {}            # 槽位 -> 截止时间
         self.replaced = 0
+        self.graceful_close = graceful_close
 
     def _spawn(self, slot):
         a, b = self.ctx.Pipe()
@@ -130,7 +137,7 @@ class EnvPool:
 
     def close(self):
         for slot in range(self.n):
-            self._drop(slot)
+            self._drop(slot, polite=self.graceful_close)
         self.pending.clear()
 
     def __enter__(self):
