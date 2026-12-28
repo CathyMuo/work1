@@ -2,6 +2,8 @@
 
 这份指南写给负责准备和执行的 agent。代码全在 `agentrl/`，与仓库里其它实验互不影响。从环境准备到结果回传，按顺序做即可。
 
+> **仅准备旧数据时**，直接执行第八节「本次只回传既有从头采样明细」。
+
 ## 一、要回答的问题
 
 用强化学习训练会多步操作的语言模型时，常把同一道题跑 8 次，靠“有的成功、有的失败”来判断哪步走得好。如果 8 次全败或全胜，这一组就几乎学不到东西。对付这种白跑的组有两种办法：
@@ -242,6 +244,185 @@ python -m agentrl.run_all --set train.micro_batch_per_gpu=8 --set train.gpu_memo
 磁盘上每次运行的目录里有：`run.json`（全部设置与代码散列）、`metrics.jsonl`（每次更新一行）、`evals.jsonl`（每次评测一行）、`episodes/`（每次更新的完整走法，请保留，后续分析要用）、`ckpt/`（只留最新断点）。
 
 ## 八、回传结果
+
+### 本次只回传既有从头采样明细
+
+使用已经在第一道检查结束时保存的从头采样（scratch）。整个导出只用 Python 3 标准库和 CPU。无需安装环境、加载模型、暂停保活或重新运行任何检查。若旧文件缺失或不可读，回传脚本产生的文件状态和仍可读取的字段。
+
+在仓库根目录运行下方命令。它只读旧运行的 `run.json`、`done.json`、`part_scratch.json` 和 `episodes/scratch.jsonl.gz`，所有输出写到标准输出。默认读取 `runs/agentrl/check1`。旧运行使用了 `AGENTRL_RUNS` 时，先把该变量设为当时的运行根目录。
+
+- **布局分组**　如果能确认本次旧运行沿用通过数据指纹自检的官方 ALFWorld 文件，且保留了官方任务目录命名，在执行前设置 `export AGENTRL_SCRATCH_LAYOUT=official`。脚本按任务目录最后的 `sceneNum` 分组，再转换为 `L001` 一类的匿名编号。同一个场景里的不同任务与 trial 共用编号。目录命名依据见 [ALFWorld 数据说明](https://github.com/alfworld/alfworld/blob/master/alfworld/data/README.md#file-structure)。
+- **其他可信来源**　若有经核验的布局映射，设置 `AGENTRL_SCRATCH_LAYOUT_MAP` 指向本地 JSON 文件，其键为原题标识、值为同房间共用的字符串或整数。映射优先于官方目录选项。两种依据都不具备时，留空并说明缺少布局依据。不要把每个 trial 或每种题型当作独立布局。映射文件和原始场景号仅在本机使用。
+- **回传字段**　元数据块包含原检查的配置、代码和模型指纹、完成状态、`mixed` 判定、原摘要、导出对账与批计数。逐局表包含匿名题号、题型、匿名布局簇、组与副本编号、起点和步数上限、胜负、模型步数、格式无效步数。格式无效步数为 `valid` 中的零数，与环境是否接受动作是两个口径。批计数中的模型步已包含失败重试，额外开销单独保留在批级。缺值以 JSON 的 `null` 或 CSV 空单元格表示缺失，数字 0 表示实测为零。
+
+```bash
+python3 -B - <<'PY'
+import csv
+import gzip
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import zlib
+from collections import Counter, defaultdict
+from pathlib import Path
+
+runs = Path(os.environ.get("AGENTRL_RUNS", "").strip() or "runs")
+root = runs / "agentrl" / "check1"
+sources = {}
+
+def read_object(label, path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        sources[label] = "missing"
+    except (OSError, ValueError):
+        sources[label] = "unreadable"
+    else:
+        sources[label] = "ok" if isinstance(value, dict) else "invalid"
+        if isinstance(value, dict):
+            return value
+    return {}
+
+def count(value):
+    return value if type(value) is int and value >= 0 else None
+
+def number(value):
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+def fingerprint(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{16}", value) else None
+
+def flag(value):
+    return value if type(value) is bool else None
+
+def block(name, payload):
+    digest = hashlib.sha256(payload.encode("ascii")).hexdigest()
+    print(f"BEGIN {name} SHA256={digest}")
+    print(payload, end="")
+    print(f"END {name}")
+
+run = read_object("run", root / "run.json")
+done = read_object("done", root / "done.json")
+part = read_object("part_scratch", root / "part_scratch.json")
+map_file = os.environ.get("AGENTRL_SCRATCH_LAYOUT_MAP", "").strip()
+layout_map = read_object("layout_map", Path(map_file)) if map_file else {}
+official_layout = not map_file and os.environ.get("AGENTRL_SCRATCH_LAYOUT") == "official"
+layout_source = "local_map" if map_file else "official_scene_suffix" if official_layout else "unknown"
+
+task_types = {
+    "pick_and_place_simple", "look_at_obj_in_light", "pick_clean_then_place_in_recep",
+    "pick_heat_then_place_in_recep", "pick_cool_then_place_in_recep", "pick_two_obj_and_place",
+}
+task_ids, layout_ids = {}, {}
+rows, group_tasks, group_reps, group_wins = [], defaultdict(set), defaultdict(list), Counter()
+bad_rows = 0
+episode_path = root / "episodes" / "scratch.jsonl.gz"
+try:
+    with gzip.open(episode_path, "rt", encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                item = json.loads(line)
+                if not isinstance(item, dict):
+                    raise ValueError
+                gid = item.get("gid")
+                group, rep, prefix, cap, n = (count(item.get(k)) for k in ("group", "rep", "prefix", "cap", "n"))
+                won, valid = item.get("won"), item.get("valid")
+                if (not isinstance(gid, str) or not gid or None in (group, rep, prefix, cap, n)
+                        or group >= 128 or rep >= 8 or n > cap
+                        or type(won) is not bool or not isinstance(valid, list) or len(valid) != n
+                        or any(type(v) is not int or v not in (0, 1) for v in valid)):
+                    raise ValueError
+            except ValueError:
+                bad_rows += 1
+                continue
+            parts = gid.split("/")
+            task_dir = parts[1] if len(parts) == 3 else ""
+            task_type = task_dir.split("-", 1)[0]
+            task_type = task_type if task_type in task_types else None
+            layout_key = layout_map.get(gid)
+            if official_layout and task_type and parts[0] == "train" and parts[2].startswith("trial_"):
+                suffix = task_dir.rsplit("-", 1)[-1]
+                if re.fullmatch(r"[0-9]{1,4}", suffix) and int(suffix) > 0:
+                    layout_key = int(suffix)
+            layout = None
+            if type(layout_key) in (int, str) and str(layout_key).strip():
+                layout = layout_ids.setdefault(str(layout_key), f"L{len(layout_ids) + 1:03d}")
+            task = task_ids.setdefault(gid, f"Q{len(task_ids) + 1:03d}")
+            rows.append((task, task_type, layout, group, rep, prefix, cap, int(won), n, valid.count(0)))
+            group_tasks[group].add(task)
+            group_reps[group].append(rep)
+            group_wins[group] += int(won)
+    sources["scratch_episodes"] = "ok"
+except FileNotFoundError:
+    sources["scratch_episodes"] = "missing"
+except (OSError, EOFError, UnicodeError, zlib.error):
+    sources["scratch_episodes"] = "unreadable"
+
+summary = part.get("summary")
+summary = summary if isinstance(summary, dict) else {}
+summary = {k: number(summary.get(k)) for k in
+           ("groups", "steps", "success", "mixed", "all_fail", "all_win", "valid_format", "anomalies")}
+stats = part.get("stats")
+stats = stats if isinstance(stats, dict) else {}
+stats = {k: count(stats.get(k)) for k in ("model_steps", "prefix_steps", "env_errors", "tokens")}
+gates = done.get("gates")
+mixed = gates.get("mixed") if isinstance(gates, dict) else None
+mixed = mixed if isinstance(mixed, dict) else {}
+steps = sum(row[8] for row in rows)
+wins = sum(group_wins.values())
+histogram = Counter(group_wins.values())
+groups = len(group_wins)
+calc = {"groups": groups, "steps": steps, "success": wins / len(rows) if rows else None,
+        "mixed": sum(histogram[h] for h in range(1, 8)) / groups if groups else None,
+        "all_fail": histogram[0] / groups if groups else None,
+        "all_win": histogram[8] / groups if groups else None,
+        "valid_format": 1 - sum(row[9] for row in rows) / steps if steps else None}
+matches = {k: math.isclose(summary[k], v, rel_tol=1e-9, abs_tol=1e-9)
+           if summary[k] is not None and v is not None else None for k, v in calc.items()}
+batch_steps = stats["model_steps"]
+state = "done" if sources["done"] == "ok" else next(
+    (label for label in ("failed", "stopped") if (root / f"{label}.json").is_file()), "unknown")
+meta = {
+    "files": sources, "status": state, "passed": flag(done.get("passed")),
+    "mixed_gate": {"value": number(mixed.get("value")), "need": number(mixed.get("need")),
+                   "pass": flag(mixed.get("pass"))},
+    "run": {k: fingerprint(run.get(k)) for k in ("config_hash", "code", "model_id")},
+    "layout_source": layout_source, "layout_groups": len(layout_ids),
+    "episodes_without_layout": sum(row[2] is None for row in rows),
+    "episodes_without_task_type": sum(row[1] is None for row in rows),
+    "batch_stats": stats, "source_summary": summary, "recount": calc, "episodes": len(rows),
+    "wins": wins, "win_histogram": dict(sorted(histogram.items())), "bad_rows": bad_rows,
+    "episode_shape_ok": sources["scratch_episodes"] == "ok" and bad_rows == 0
+                        and groups == len(task_ids) == 128
+                        and all(len(ids) == 1 for ids in group_tasks.values())
+                        and all(sorted(reps) == list(range(8)) for reps in group_reps.values())
+                        and all(row[5:7] == (0, 50) for row in rows),
+    "summary_matches": matches,
+    "group_wins_match": [group_wins[g] for g in sorted(group_wins)] == part["wins"]
+                        if isinstance(part.get("wins"), list) and groups else None,
+    "batch_steps_minus_episode_steps": batch_steps - steps
+                                       if batch_steps is not None and rows else None,
+}
+block("CHECK1_SCRATCH_META", json.dumps(meta, ensure_ascii=True, separators=(",", ":")) + "\n")
+rows.sort(key=lambda row: (row[3], row[4]))
+chunk_size = 256
+chunks = (len(rows) + chunk_size - 1) // chunk_size
+for i in range(chunks):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(("task_id", "task_type", "layout_cluster", "group", "rep",
+                     "prefix", "cap", "won", "n", "invalid_format_count"))
+    writer.writerows(rows[i * chunk_size:(i + 1) * chunk_size])
+    block(f"CHECK1_SCRATCH_ROWS {i + 1}/{chunks}", buffer.getvalue())
+PY
+```
+
+**请回传元数据块和所有逐局表块**，完整保留每块的 `BEGIN`、`SHA256`、内容和 `END`。核对 `episode_shape_ok`、`summary_matches` 和 `group_wins_match`，并用旧报告确认运行指纹和汇总对应。留空的布局或缺失的文件也请说明。只回传这些块，原题标识、动作、模型回答、原始日志和权重留在厂内。
+
+### 其他已批准运行的常规回传
 
 ```bash
 python -m agentrl.report
