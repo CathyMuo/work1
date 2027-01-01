@@ -55,7 +55,7 @@ nvidia-smi --query-gpu=index,name,memory.free,utilization.gpu --format=csv
 |变量|约定|
 |---|---|
 |`ASSETS`|授权资产根目录的绝对路径，按下表布置。可用只读链接映射到现有资产|
-|`LEGACY_DATA_PY`|历史 GMST 的 `src/data.py` 绝对路径，只读其中的 IIRC 示例|
+|`LEGACY_DATA_PY`|本地 IIRC 示例源文件的绝对路径。可用下方指定的 DRAGIN 公开版本或历史 GMST 的 `src/data.py`|
 |`JOB`|仓库外尚不存在的私有作业绝对路径。续跑沿用同一路径|
 |`RELEASE`|四套题版的冻结标识，可以用本地数据清单的摘要|
 |`FROZEN`|可选，已有四份独立有序题号清单的目录。设置后必须全部匹配，不设也强制核验历史题序哈希|
@@ -74,6 +74,16 @@ nvidia-smi --query-gpu=index,name,memory.free,utilization.gpu --format=csv
 |`raw/hotpotqa/`|hotpotqa-dev.json|
 |`raw/strategyqa/`|完整 2,290 条的 strategyqa_train.json，含原始 facts|
 |`raw/iirc/`|dev.json，保留文档及内部 questions 原序|
+
+**没有历史 GMST 源码时**，可使用 [DRAGIN 作者仓的固定文件](https://github.com/oneal2000/DRAGIN/blob/9380c94bba500733e64e49c150de7385a1d75086/src/data.py)。由获准的资产准备流程把提交 `9380c94bba500733e64e49c150de7385a1d75086` 中的 `src/data.py` 放到下面的本地位置。运行器不联网获取它。此文件只提供 IIRC 演示，仍需保留上表的 QuCo-RAG 文件。
+
+```bash
+: "${ASSETS:?set the absolute asset root}"
+export LEGACY_DATA_PY="$ASSETS/DRAGIN/src/data.py"
+test -r "$LEGACY_DATA_PY" || exit 1
+```
+
+两份来源的 `IIRC.examplars` 前 8 条经 `literal_demos` 渲染后完全一致。准备程序自动核验 `iirc/demos.json` 的 SHA-256 为 `b5323a4f48c5e4caa92fccb7443e59f7a40e94d6b381daf417e4bb272bdfffc8`。执行 prepare 后可用 `sha256sum "$JOB/data/iirc/demos.json"` 复核。源文件本身的摘要另存于 `data/sources.json` 的 `legacy_sha256` 字段。
 
 **一次启动**前完成 §1 的环境检查，按 §3.2 或 §3.3 选定并导出计数配置，确认 BM25 已就绪。如下命令一次完成准备、预检、每卡单进程冒烟、八组合正式推理和合并。退出非零即停止，日志和失败分片留在私有环境。无需手工生成示例、编辑配置或输入确认。
 
@@ -98,7 +108,7 @@ python -m quco.factory run
 
 ### 演示来源、选取与去重
 
-- 只对指定 data.py 做 AST 静态读取。通过 `ast.literal_eval` 取类内名为 `examplars` 的列表前若干项，不导入文件。QuCo-RAG 的 `WikiMultiHopQA` 取前 6 条，`HotpotQA` 取前 8 条。历史 GMST 的 `IIRC` 取前 8 条。按原格式生成 `Question: {question}\nAnswer: {cot} So the answer is {answer}.`，片段型 cot 直接拼接。HotpotQA 只在待答问题前加原始指令 `Answer the following question following the format of the example above.` 和换行，示例不加。
+- 只对指定 data.py 做 AST 静态读取。通过 `ast.literal_eval` 取类内名为 `examplars` 的列表前若干项，不导入文件。QuCo-RAG 的 `WikiMultiHopQA` 取前 6 条，`HotpotQA` 取前 8 条。`LEGACY_DATA_PY` 中的 `IIRC` 取前 8 条。按原格式生成 `Question: {question}\nAnswer: {cot} So the answer is {answer}.`，片段型 cot 直接拼接。HotpotQA 只在待答问题前加原始指令 `Answer the following question following the format of the example above.` 和换行，示例不加。
 - 历史 StrategyQA 的 6 条示例中，4 条与本次评估的前 1,000 题重合，故禁用整套。按官方 train 从第 1,001 条起顺序扫描，跳过与评估题或已选示例重复的 qid 或归一化题面，按布尔答案各取最先出现的 3 条，保持原序。冻结版本实际取第 1,001–1,006 条。每条 facts 去首尾空白后用单空格连接，保留原标点，答案渲染为 yes 或 no。测试指令见 `quco/data.py`。这是固定适配，不按评估表现挑选。
 - 每个任务在 `load_task` 中独立做 Unicode NFKC、casefold、仅保留字母数字的题面检查。重复示例或与任一评估题重合均中止，原提示保持原样。此检查不识别语义改写。自动准备还核对 4 个演示文件 SHA-256，记录源摘要和零基选例下标，题面、示例和原始文件均留在私有环境。
 
