@@ -75,7 +75,7 @@ nvidia-smi --query-gpu=index,name,memory.free,utilization.gpu --format=csv
 |`raw/strategyqa/`|完整 2,290 条的 strategyqa_train.json，含原始 facts|
 |`raw/iirc/`|dev.json，保留文档及内部 questions 原序|
 
-**一次启动**前完成 §1 的环境检查，确认 §3 所述服务已就绪。如下命令一次完成准备、预检、每卡单进程冒烟、八组合正式推理和合并。退出非零即停止，日志和失败分片留在私有环境。无需手工生成示例、编辑配置或输入确认。
+**一次启动**前完成 §1 的环境检查，按 §3.2 或 §3.3 选定并导出计数配置，确认 BM25 已就绪。如下命令一次完成准备、预检、每卡单进程冒烟、八组合正式推理和合并。退出非零即停止，日志和失败分片留在私有环境。无需手工生成示例、编辑配置或输入确认。
 
 ```bash
 set -euo pipefail
@@ -122,10 +122,56 @@ python -m quco.demos --raw "$ASSETS/raw" --upstream "$ASSETS/QuCo-RAG/src/data.p
 只填执行方明确授权的端点。支持 localhost、回环、RFC1918、IPv6 ULA 和全部解析结果均属这些范围的内网主机名。固定解析地址直连，保留 TLS 证书校验，不读代理、不跟随重定向、不回退公网。禁止在 URL 写凭据。若服务要求不支持的鉴权方式，先由运行方提供获准的兼容入口。
 
 - Wikipedia BM25 接口为 `POST /<index>/_search?search_type=dfs_query_then_fetch&size=3`，请求含 query.multi_match，响应取 hits.hits 的 _source.txt。URL 路径末级必须等于 bm25_index。显式填写 bm25_snapshot（经核的语料版本和索引指纹），预检不能证明后端没有换库。若用原工作区的已建 Lucene 索引，可在单独终端按 [旧指南 §4](EXPERIMENT_GUIDE_FACTORY.md) 核对 StandardAnalyzer、BM25 参数及检索重合后启动 `python scripts/bm25_shim.py --index "$WIKI_INDEX" --port 9200`。该 shim 的路径名不会切换物理索引，务必核实实际加载的目录。不要导入作者的 wiki_retrieval 缓存。
-- **cache_only** 只对 Infini-gram 禁联网，仍需本地或获准内网 BM25。授权的 `*_infini_gram.json` 是 JSON 字典，每个键通过 Python 的 `json.dumps({"args":[query],"kwargs":{"index":index}},ensure_ascii=False,sort_keys=True)` 生成，值须为非负整数。混入异索引、重复键、null 或坏计数均拒绝。两公开切片的部分缓存不含提取结果，无法保证四任务命中。未命中保留查询键摘要与失败记录，不能补零。补齐并核准新快照须新建输出目录。
-- **service** 要求显式授权真实 Infini-gram 兼容 POST 地址。发送 index、query_type=count、query；含 AND/OR 时传 max_diff_tokens=1000、max_clause_freq=500000。响应含 count，若返回 index 必须一致。可选同源预置 count_cache；未命中调用该服务并在每个分片的私有目录原子缓存。记录命中、未命中、请求、错误、秒数。离线缺数据、服务返回错误、超时、索引不对或只支持单实体频次时，禁止用 BM25 命中量或近似常数代替。
 
-已有本地 shim 的典型设置为 `BM25_URL=http://localhost:9200/wiki` 和 `BM25_INDEX=wiki`，仅当确认实际服务及授权时才导出。实际入口由厂内提供。没有获准服务就不能选择 service 模式。仅有不完整缓存时，冒烟通过也无法保证全部任务完成。
+### 3.1 确认 Infini-gram 索引
+
+优先请厂内管理员确认是否已有获准的 **同索引计数服务**，以及单项频次和双实体 AND 共现能否在同一端点查询。QuCo-RAG 固定版本的两份 Qwen2.5-7B-Instruct 配置都显式指定 `v4_olmo-2-0325-32b-instruct_llama`，推理时覆盖上游辅助函数的默认值。[官方 API 索引表](https://infini-gram.readthedocs.io/en/latest/api.html) 列出该完整 OLMo 索引，约 **4.61 万亿 token**。要核实服务端实际加载的语料、分词器、索引版本及共现参数，客户端只能核验发出的名称和服务返回的字段。
+
+[官方 Python 包文档](https://infini-gram.readthedocs.io/en/latest/pkg.html) 的本地查询依赖已有索引，预构建下载列表没有把上述完整索引列成一个独立下载项。只安装 Python 包不会获得语料、索引或可用的 HTTP 端点。若厂内已有授权的完整索引，可由运行方在本地加载并提供下述兼容接口。小样本、单个子集、其他语料或 BM25 命中数都不能复现该频次口径。没有同源服务和覆盖全部实际键的缓存时，先按 §2 生成数据，报告缺少计数来源，暂缓正式运行。
+
+### 3.2 有获准的计数服务
+
+在执行 §2 的 prepare 或 all **之前**，通过私有环境注入完整 POST 地址 `APPROVED_COUNT_URL`。客户端直接请求此路径，不另加后缀，不默认调用官方公网 API。以下示例从无缓存开始，若另有已审核的同源预置缓存，可在之后导出 `COUNT_CACHE` 的绝对路径。
+
+```bash
+set -euo pipefail
+: "${APPROVED_COUNT_URL:?provide the authorized private POST endpoint}"
+export COUNT_MODE=service COUNT_URL="$APPROVED_COUNT_URL"
+export COUNT_INDEX=v4_olmo-2-0325-32b-instruct_llama
+unset COUNT_CACHE
+```
+
+预检直接发送以下两个 `Content-Type: application/json` 的 POST 请求，绕过预置缓存。单项频次请求只含三个字段。
+
+```json
+{"index":"v4_olmo-2-0325-32b-instruct_llama","query_type":"count","query":"lighthouse"}
+```
+
+AND 共现请求增加词元距离参数和高频子句阈值。沿用上游规则，出现大写 AND 或 OR 时携带这两个参数，不能用两次独立词频相加、相乘或取较小值代替。
+
+```json
+{"index":"v4_olmo-2-0325-32b-instruct_llama","query_type":"count","query":"lighthouse AND harbor","max_diff_tokens":1000,"max_clause_freq":500000}
+```
+
+要求 HTTP 200，推荐响应为含 `count` 的 JSON 对象，值为非负整数。也接受裸 JSON 非负整数。若返回 `index` 必须匹配。单项探针要求正数，AND 探针允许真实的零。后续正式查询的真实零值可用。超时、错误、缺失计数、错误索引或只支持单项的服务不能通过验收。探针只能验证接口，无法独立证明后台加载的物理索引。运行时每个分片将成功查询原子写入自己的私有缓存，分别记录命中、未命中、请求、错误与耗时。
+
+### 3.3 只有本地计数缓存
+
+与 §3.2 二选一。由运行方注入已授权的同索引缓存绝对路径 `APPROVED_COUNT_CACHE`。
+
+```bash
+set -euo pipefail
+: "${APPROVED_COUNT_CACHE:?provide the approved count cache file}"
+export COUNT_MODE=cache_only COUNT_CACHE="$APPROVED_COUNT_CACHE"
+export COUNT_INDEX=v4_olmo-2-0325-32b-instruct_llama
+unset COUNT_URL
+```
+
+`cache_only` 禁止发起 Infini-gram 请求，仍需本地或获准内网 BM25。缓存为非空 JSON 字典。键由 Python 的 `json.dumps({"args":[query],"kwargs":{"index":index}},ensure_ascii=False,sort_keys=True)` 生成，值为非负整数。混入异索引、重复键、null 或无效计数时拒绝加载。预检只验证缓存结构和索引，无法预知生成过程会提取哪些实体和实体对。作者的两项任务缓存只覆盖部分键，不含实体提取结果，也不能保证跨骨干或扩展任务命中。遇到首个缺失键会停止该分片并保留键摘要和失败记录，绝不补零或回退公网。补齐并核准新快照或切换计数模式须另建 JOB。
+
+### 3.4 预检及恢复
+
+已有本地 shim 的典型设置为 `BM25_URL=http://localhost:9200/wiki` 和 `BM25_INDEX=wiki`，仅当确认实际服务及授权时才导出。计数与 BM25 分别配置。
 
 以下为分步诊断用的底层命令。已经使用 factory 完整启动时无需再执行。
 
