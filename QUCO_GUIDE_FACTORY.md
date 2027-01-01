@@ -1,6 +1,6 @@
 # QuCo-RAG 双骨干四任务执行指南
 
-入口为 `python -m quco`，仅做推理。代码分支为 `gmst/quco-rag-factory`。所有资产、配置、缓存、题目和结果放在源码树外；不要把运行目录提交到 Git。分支发布后，在获准同步代码的机器使用以下命令，隔离计算节点可使用相同提交的本地副本。
+厂内 Agent 直接使用 `python -m quco.factory all`（§2）。底层入口为 `python -m quco`，仅做推理。代码分支为 `gmst/quco-rag-factory`。所有资产、配置、缓存、题目和结果放在源码树外；不要把运行目录提交到 Git。分支发布后，在获准同步代码的机器使用以下命令，隔离计算节点可使用相同提交的本地副本。
 
 ```bash
 git clone --single-branch --branch gmst/quco-rag-factory https://github.com/CathyMuo/work1.git quco-runner
@@ -48,37 +48,74 @@ python -m unittest discover -s tests -p 'test_quco*.py'
 nvidia-smi --query-gpu=index,name,memory.free,utilization.gpu --format=csv
 ```
 
-把 `ASSETS` 设为已授权资产的绝对路径，`JOB` 设为仓库外本次专用的绝对路径。示例假设以下布局，目录不同可改环境变量。模型必须是完整的本地 safetensors 检查点，含模型配置、生成配置和 tokenizer。提取器为 [QuCo-extractor-0.5B](https://huggingface.co/ZhishanQ/QuCo-extractor-0.5B) 的本地快照。英语管线指向 en_core_web_sm 的实际模型目录，含 config.cfg 和 meta.json。核实权重来源和版本，不能只看目录名。
+## 2. 厂内 Agent 无交互入口
+
+在已获准的计算节点上从仓库根目录执行。调度器或私有作业文件预先导出下列变量，不要把具体值提交到仓库。脚本不会询问路径、寻找其他 GPU 或下载缺失资产。
+
+|变量|约定|
+|---|---|
+|`ASSETS`|授权资产根目录的绝对路径，按下表布置。可用只读链接映射到现有资产|
+|`LEGACY_DATA_PY`|历史 GMST 的 `src/data.py` 绝对路径，只读其中的 IIRC 示例|
+|`JOB`|仓库外尚不存在的私有作业绝对路径。续跑沿用同一路径|
+|`RELEASE`|四套题版的冻结标识，可以用本地数据清单的摘要|
+|`FROZEN`|可选，已有四份独立有序题号清单的目录。设置后必须全部匹配，不设也强制核验历史题序哈希|
+|`BM25_URL`、`BM25_INDEX`、`WIKI_SNAPSHOT`|显式授权的索引 URL、路径末级名称、实际 Wikipedia 快照与索引标识，见 §3|
+|`COUNT_MODE`|必须明确设置。选 `service` 时提供获准的 `COUNT_URL`，可另给同源 `COUNT_CACHE`。选 `cache_only` 时只给缓存绝对路径 `COUNT_CACHE`，取消设置 `COUNT_URL`|
+|`COUNT_INDEX`|默认 `v4_olmo-2-0325-32b-instruct_llama`。仅在核准不同来源时改值并另列协议|
+|`GPUS`、`P`|显式分配给作业的物理序号，半角逗号分隔。P 是正式运行每卡进程上限，默认 1，按 §4 控制|
+|`SMOKE_N`|可选，每组合的冒烟题数，默认 5。只在新建作业时读取|
+
+|相对 `ASSETS` 的位置|本地所需内容|
+|---|---|
+|`Qwen2.5-7B-Instruct/`、`Qwen3-8B/`、`QuCo-extractor-0.5B/`|三个本地模型快照，含 safetensors 权重、配置、生成配置及 tokenizer。核实 [提取器来源](https://huggingface.co/ZhishanQ/QuCo-extractor-0.5B) 及版本|
+|`en_core_web_sm/`|实际英文 spaCy 管线目录，直接包含 config.cfg 和 meta.json|
+|`QuCo-RAG/src/`|固定上游版本原始 data.py 与 prompt_templates.json，按原字节核 SHA-256|
+|`raw/2wikimultihopqa/`|dev.json 与逐行 JSON 的 id_aliases.json|
+|`raw/hotpotqa/`|hotpotqa-dev.json|
+|`raw/strategyqa/`|完整 2,290 条的 strategyqa_train.json，含原始 facts|
+|`raw/iirc/`|dev.json，保留文档及内部 questions 原序|
+
+**一次启动**前完成 §1 的环境检查，确认 §3 所述服务已就绪。如下命令一次完成准备、预检、每卡单进程冒烟、八组合正式推理和合并。退出非零即停止，日志和失败分片留在私有环境。无需手工生成示例、编辑配置或输入确认。
 
 ```bash
-: "${ASSETS:?set absolute asset root}" "${JOB:?set fresh private job root}"
-export ASSETS JOB
-mkdir -p "$JOB"
-export RAW="$ASSETS/raw" DEMOS="$ASSETS/demos" FROZEN="$ASSETS/qids"
-export CFG="$JOB/config.json"
+set -euo pipefail
+umask 077
+export PYTHONDONTWRITEBYTECODE=1
+python -m quco.factory all
 ```
 
-## 2. 从四套原始数据生成输入
-
-每个 `$DEMOS/<任务名>.json` 是按冻结顺序排好的 UTF-8 数组，元素为已渲染字符串或含 case 字段的对象，条数见表。每条以 `Question:` 开始，换行后有 `Answer:`，随后是推理及 `So the answer is <答案>.`。不要用本次评测的答案生成示例。每个 `$FROZEN/<任务名>.json` 是 qid 数组或含 qids 数组的对象。先核准四套数据版本，将 RELEASE 换成实际版本标识。不同任务可分别传不同版本。
+**分段执行**可用于先检查结果再提高并发。与上面的一次启动二选一。prepare 只做离线文件准备，无需 GPU 或探测服务。smoke 会先做 check。每次启动 run 都会重验冒烟完整性，校验所有组合的显存测量，要求整轮至少有一次可计时的真实 BM25 调用。若没有调用，用更大的 SMOKE_N 在新作业做诊断。门槛与答案分数无关。
 
 ```bash
-: "${RELEASE:?set frozen data version}"
-convert_task () {
-  local task="$1" src="$2"
-  shift 2
-  python -m quco.prepare --task "$task" --source "$src" --out "$JOB/data" \
-    --version "$RELEASE" --qids "$FROZEN/$task.json" --demos "$DEMOS/$task.json" "$@"
-}
-convert_task 2wikimultihopqa "$RAW/2wikimultihopqa/dev.json" --aliases "$RAW/2wikimultihopqa/id_aliases.json"
-convert_task hotpotqa "$RAW/hotpotqa/hotpotqa-dev.json"
-convert_task strategyqa "$RAW/strategyqa/strategyqa_train.json"
-convert_task iirc "$RAW/iirc/dev.json"
+set -euo pipefail
+umask 077
+python -m quco.factory prepare
+python -m quco.factory smoke
+python -m quco.factory run
 ```
 
-原始输入为 JSON 数组。前两任务用 _id，StrategyQA 用 qid。2Wiki 的 answer_id 对应别名文件逐行的 Q_id 和 aliases。IIRC 依原文档及 questions 顺序展开，过滤 answer.type 为 none 的题，保留 span、binary、value。若已核过原版切片而暂无独立 qid 文件，可去掉 `--qids` 两个参数，由转换器直接生成并核对打印的顺序指纹。转换不会覆盖已有目录。禁止对另一题版强行重排凑齐。
+准备成功后只需导出已有的 JOB、获准的 GPUS 及可选 P。冒烟中断重试 `python -m quco.factory smoke`，正式阶段中断重试 `python -m quco.factory run`。不要重复 all 或 prepare。入口在新目录生成 `config.json`、`data/sources.json` 和四组输入。默认 seed 为 42，每组 4 个正式分片。只有合并成功才可使用 `$JOB/run/summary.json`。
 
-输出为各任务独立的 qids.json、questions.jsonl 和 demos.json。默认 reference 模式逐个比对 `quco/plan.py` 中的历史指纹，算法是把每个 qid 转成字符串、按序各加一个换行后拼接取 SHA-256。题序、重复、分母、划分、别名、题版和演示不合格均应终止。仅在明确获准使用另一个冻结切片时才可在新目录改为 alternate，仍要求相同分母及有效清单，报告中保留实际指纹与 matches_reference。
+### 演示来源、选取与去重
+
+- 只对指定 data.py 做 AST 静态读取。通过 `ast.literal_eval` 取类内名为 `examplars` 的列表前若干项，不导入文件。QuCo-RAG 的 `WikiMultiHopQA` 取前 6 条，`HotpotQA` 取前 8 条。历史 GMST 的 `IIRC` 取前 8 条。按原格式生成 `Question: {question}\nAnswer: {cot} So the answer is {answer}.`，片段型 cot 直接拼接。HotpotQA 只在待答问题前加原始指令 `Answer the following question following the format of the example above.` 和换行，示例不加。
+- 历史 StrategyQA 的 6 条示例中，4 条与本次评估的前 1,000 题重合，故禁用整套。按官方 train 从第 1,001 条起顺序扫描，跳过与评估题或已选示例重复的 qid 或归一化题面，按布尔答案各取最先出现的 3 条，保持原序。冻结版本实际取第 1,001–1,006 条。每条 facts 去首尾空白后用单空格连接，保留原标点，答案渲染为 yes 或 no。测试指令见 `quco/data.py`。这是固定适配，不按评估表现挑选。
+- 每个任务在 `load_task` 中独立做 Unicode NFKC、casefold、仅保留字母数字的题面检查。重复示例或与任一评估题重合均中止，原提示保持原样。此检查不识别语义改写。自动准备还核对 4 个演示文件 SHA-256，记录源摘要和零基选例下标，题面、示例和原始文件均留在私有环境。
+
+### 只生成数据或接入已有演示
+
+若计数入口尚未就绪，可单独构建和核验四套输入，不触发服务请求或推理。DATA_OUT 为仓库外尚不存在的独立目录，避免占用后续 JOB。该命令和自动准备使用相同转换逻辑。
+
+```bash
+set -euo pipefail
+: "${DATA_OUT:?set a fresh private data directory}"
+qid_args=()
+if [[ -n "${FROZEN:-}" ]]; then qid_args=(--qids "$FROZEN"); fi
+python -m quco.demos --raw "$ASSETS/raw" --upstream "$ASSETS/QuCo-RAG/src/data.py" \
+  --legacy "$LEGACY_DATA_PY" --version "$RELEASE" --out "$DATA_OUT" "${qid_args[@]}"
+```
+
+每个任务产出 qids.json、questions.jsonl、demos.json。前两任务用 _id，StrategyQA 用 qid。2Wiki 的 answer_id 对应别名文件的 Q_id 和 aliases。IIRC 过滤 answer.type 为 none 的题，保留 span、binary 和 value。独立题单用 `$FROZEN/<任务名>.json`，内容为 qid 数组或含 qids 数组的对象。历史指纹按每个 qid 转成字符串、按序各加一个换行后拼接取 SHA-256。禁止重排凑齐。已渲染的私有演示也可通过 `python -m quco.prepare --help` 中的单任务入口转换，输入为字符串数组或含 case 字段的对象数组。仅在获准使用其他切片时才用底层入口另建 alternate 协议，单列实际指纹与 matches_reference。
 
 ## 3. 检索与计数预检
 
@@ -88,48 +125,23 @@ convert_task iirc "$RAW/iirc/dev.json"
 - **cache_only** 只对 Infini-gram 禁联网，仍需本地或获准内网 BM25。授权的 `*_infini_gram.json` 是 JSON 字典，每个键通过 Python 的 `json.dumps({"args":[query],"kwargs":{"index":index}},ensure_ascii=False,sort_keys=True)` 生成，值须为非负整数。混入异索引、重复键、null 或坏计数均拒绝。两公开切片的部分缓存不含提取结果，无法保证四任务命中。未命中保留查询键摘要与失败记录，不能补零。补齐并核准新快照须新建输出目录。
 - **service** 要求显式授权真实 Infini-gram 兼容 POST 地址。发送 index、query_type=count、query；含 AND/OR 时传 max_diff_tokens=1000、max_clause_freq=500000。响应含 count，若返回 index 必须一致。可选同源预置 count_cache；未命中调用该服务并在每个分片的私有目录原子缓存。记录命中、未命中、请求、错误、秒数。离线缺数据、服务返回错误、超时、索引不对或只支持单实体频次时，禁止用 BM25 命中量或近似常数代替。
 
-配置只存私有目录。示例使用已确认的本地 shim，频次默认只读缓存。使用服务时先显式导出 `COUNT_MODE=service` 和 `COUNT_URL`，再运行生成配置的命令；如使用预置缓存，另设 `COUNT_CACHE`。默认使用与上游相同的计数索引。非同源索引须单列协议。
+已有本地 shim 的典型设置为 `BM25_URL=http://localhost:9200/wiki` 和 `BM25_INDEX=wiki`，仅当确认实际服务及授权时才导出。实际入口由厂内提供。没有获准服务就不能选择 service 模式。仅有不完整缓存时，冒烟通过也无法保证全部任务完成。
+
+以下为分步诊断用的底层命令。已经使用 factory 完整启动时无需再执行。
 
 ```bash
-export BM25_URL=http://localhost:9200/wiki BM25_INDEX=wiki
-: "${WIKI_SNAPSHOT:?set verified index snapshot}"
-export WIKI_SNAPSHOT
-# 仅在使用缓存时配置，服务模式可不加载缓存
-# export COUNT_CACHE="$ASSETS/counts.json"
-# 仅在获准使用真实兼容服务时配置
-# export COUNT_MODE=service COUNT_URL="$APPROVED_COUNT_URL"
-python - <<'PY'
-import json, os
-from pathlib import Path
-env = os.environ
-base, job = Path(env["ASSETS"]), Path(env["JOB"])
-mode = env.get("COUNT_MODE", "cache_only")
-service = dict(bm25_url=env["BM25_URL"], bm25_index=env["BM25_INDEX"],
-               bm25_snapshot=env["WIKI_SNAPSHOT"], count_mode=mode, timeout=30,
-               count_index="v4_olmo-2-0325-32b-instruct_llama")
-if mode == "service":
-    service["count_url"] = env["COUNT_URL"]
-if mode == "cache_only" or env.get("COUNT_CACHE"):
-    service["count_cache"] = env["COUNT_CACHE"]
-cfg = dict(data=job/"data", output=job/"run", cohort="reference", seed=42, shards=4,
-           smoke_n=5, services=service, spacy=base/"en_core_web_sm",
-           templates=base/"QuCo-RAG"/"src"/"prompt_templates.json",
-           models=dict(qwen25=base/"Qwen2.5-7B-Instruct", qwen3=base/"Qwen3-8B"),
-           extractor=base/"QuCo-extractor-0.5B")
-with open(env["CFG"], "x") as f:
-    json.dump(cfg, f, default=str, indent=2)
-PY
+export CFG="$JOB/config.json"
 python -m quco check --config "$CFG"
 ```
 
 check 读取本地权重和输入计算指纹，不加载 GPU。静态检查后请求 BM25 探针，服务模式另测单实体和 AND 请求。检查 probe.json 及 protocol.json。即便预检通过，实际键仍可能缺失。加载的索引、模型和语料在运行中须只读。不要并发修改脚本或配置。
 
-## 4. 四卡示例与八组正式命令
+## 4. 多卡调度与八组正式命令
 
-仅把调度器确实分配给本次任务且空闲的卡填入 GPUS。下面假设已分给本任务四张卡，使用 nvidia-smi 的物理序号。继承的 CUDA_VISIBLE_DEVICES 若有设置，要求为含这些卡的数字列表。不要扩大可见范围。每个子进程只见一张卡，加载一套主模型和提取器。
+仅把调度器确实分配给本次任务且空闲的卡填入 GPUS。使用 nvidia-smi 的物理序号。继承的 CUDA_VISIBLE_DEVICES 若有设置，要求为含这些卡的数字列表。不要扩大可见范围。每个子进程只见一张卡，加载一套主模型和提取器。
 
 ```bash
-GPUS=0,1,2,3
+: "${GPUS:?set the allocated GPU list}"
 python -m quco smoke --config "$CFG" --gpus "$GPUS" --per-gpu 1
 python -m quco status --config "$CFG"
 ```
@@ -138,7 +150,7 @@ python -m quco status --config "$CFG"
 
 ```bash
 # 一条命令跑两模型 × 四任务。按实际测量设定上限，缺省一进程。
-P=1
+P="${P:-1}"
 python -m quco run --config "$CFG" --gpus "$GPUS" --per-gpu "$P"
 python -m quco status --config "$CFG"
 python -m quco merge --config "$CFG"

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from quco import __main__ as cli
-from quco import plan
+from quco import factory, plan
 from quco.core import infer, inspect_sentences
 from quco.rescore import rescore
 from quco.data import SHOTS, SIZES, TASKS
@@ -120,6 +120,26 @@ class MatrixTests(unittest.TestCase):
     def call(self, *args):
         with redirect_stdout(io.StringIO()):
             cli.main([*args, "--config", str(self.source)])
+
+    def test_factory_smoke_and_run_with_offline_workers(self):
+        root = self.source.parent
+        shutil.copyfile(self.source, root / "config.json")
+        hashes = {t: file_hash(root / "qa" / t / "demos.json") for t in TASKS}
+
+        def local(cfg, source, phase, jobs, slots):
+            for cell, part in jobs:
+                work(cfg, self.plan, cell, phase, part)
+
+        with patch.dict(factory.DEMO_SHA, hashes), \
+                patch.dict(os.environ, JOB=str(root), GPUS="0", P="2"), \
+                patch.object(cli, "dispatch", side_effect=local) as dispatch, \
+                patch.object(cli.subprocess, "check_output", return_value="40000"), \
+                redirect_stdout(io.StringIO()):
+            factory.main(["smoke"])
+            factory.main(["run"])
+            factory.main(["run"])
+        self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual(set(read(self.out / "summary.json")["cells"]), set(MATRIX))
 
     def test_smoke_and_matrix(self):
         def local(cfg, source, phase, jobs, slots):

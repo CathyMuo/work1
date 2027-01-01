@@ -52,6 +52,32 @@ class FrozenInputs(unittest.TestCase):
             self.assertNotIn("reference", case)
         self.assertEqual(counts, [(1000, 6), (1000, 8), (1000, 6), (954, 8)])
 
+    def test_last_demo_cannot_match_last_held_out_question_in_any_task(self):
+        for task in TASKS:
+            folder, qids, rows, demos = self.fixture(task)
+            rows[-1]["question"] = "Straße １００１ — OK?"
+            demos[-1] = "Question: STRASSE: 1001,ok！\nAnswer: So the answer is no."
+            self.write(folder, qids, rows, demos)
+            with self.subTest(task), self.assertRaisesRegex(ValueError, "overlaps"):
+                load_task(self.root, task)
+
+    def test_duplicate_normalized_or_multi_question_demo(self):
+        task = "strategyqa"
+        folder, qids, rows, demos = self.fixture(task)
+        for last in ["Question: SYNTHETIC–demo０!\nAnswer: So the answer is no.",
+                     demos[-1] + "\nQuestion: Synthetic question?\nAnswer: So the answer is yes."]:
+            self.write(folder, qids, rows, demos[:-1] + [last])
+            with self.assertRaises(ValueError):
+                load_task(self.root, task)
+
+    def test_hotpot_instruction_is_only_for_the_test_input(self):
+        row = {"question": "Synthetic?"}
+        base = "Question: Synthetic?\nAnswer:"
+        self.assertEqual(case_text("hotpotqa", row),
+                         "Answer the following question following the format of the example above.\n"
+                         + base)
+        self.assertEqual(case_text("2wikimultihopqa", row), base)
+
     def test_bad_inputs(self):
         task = "2wikimultihopqa"
         folder, ids, rows, demos = self.fixture(task)

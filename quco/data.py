@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import unicodedata
 
 from steprag.config import ANSWER_MARKER
 from steprag.text import em_f1, legacy_cut, tail_after_marker
@@ -14,6 +15,11 @@ SPLITS = {task: "train" if task == "strategyqa" else "dev" for task in TASKS}
 
 def _text(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def question_key(text: str) -> str:
+    """Comparison only. Keep the original text in both prompts and frozen rows."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
 
 def _references(task, row):
@@ -69,12 +75,17 @@ def load_task(root: Path, task: str) -> tuple[list[dict], list[str]]:
     demos = json.loads((folder / "demos.json").read_text(encoding="utf-8"))
     if not isinstance(demos, list) or len(demos) != SHOTS[task]:
         raise ValueError(f"{task}: expected {SHOTS[task]} demonstrations")
+    evaluation = {question_key(row["question"]) for row in rows}
     seen = set()
-    for demo in demos:
+    for i, demo in enumerate(demos, 1):
         if not _text(demo) or not demo.startswith("Question:"):
             raise ValueError(f"{task}: invalid demonstration")
         question, _, completion = demo[len("Question:"):].partition("\nAnswer:")
-        key = " ".join(question.casefold().split())
+        key = question_key(question)
+        if "\nQuestion:" in demo:
+            raise ValueError(f"{task}: multiple questions in demonstration {i}")
+        if key in evaluation:
+            raise ValueError(f"{task}: demonstration {i} overlaps the evaluation split")
         if not key or key in seen or not completion.partition(ANSWER_MARKER)[2].strip(" .\n"):
             raise ValueError(f"{task}: duplicate or incomplete demonstration")
         seen.add(key)
