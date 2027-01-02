@@ -11,7 +11,8 @@ import time
 
 from .parallel import allocation, check_gpu, ensure_running, run_child
 from .protocol import (GENERATION, HERE, PINS, REPO, TERMS, atomic, configuration,
-                       digest, file_hash, load, model_stats, prepared_files, require, seal)
+                       digest, engine_identity, file_hash, load, model_stats, prepared_files,
+                       require, seal)
 from .retrieval import Search
 from .scoring import COUNTERS, outputs, scored
 
@@ -47,7 +48,8 @@ def packages():
 def freeze(job, src, model, service):
     # 初次启动及每次重启按全部模型字节核验，进程间快速检查文件状态。
     refs = [*prepared_files(job), *(src / name for name in PINS["engine"])]
-    return dict(schema=2, code=software(), inputs=[file_hash(p) for p in refs],
+    return dict(schema=2, code=software(), engine=engine_identity(src),
+                inputs=[file_hash(p) for p in refs],
                 weights=model_stats(model), packages=packages(), settings=digest(service),
                 index=Search(service).probe())
 
@@ -107,7 +109,8 @@ class Run:
     def preflight(self):
         path = self.job / "probes" / str(time.time_ns())
         path.mkdir(parents=True)
-        execute("probe", path, {"src": str(self.src)}, "", self.fd, self.stop)
+        execute("probe", path, dict(src=str(self.src), engine=self.protocol["engine"]),
+                "", self.fd, self.stop)
         if self.cards:
             self.plan, self.devices = allocation(self.job, self.cards)
             self.lookahead = self.plan["lookahead"]
@@ -176,7 +179,8 @@ class Run:
                     for name in ("config.json", "output.txt"):
                         shutil.copyfile(previous / name, result / name)
                 options = dict(config=str(request), result=str(result), src=str(self.src),
-                               service=self.service, observation=str(attempt / "observation.json"), gpu=gpu)
+                               engine=self.protocol["engine"], service=self.service,
+                               observation=str(attempt / "observation.json"), gpu=gpu)
                 started = time.monotonic()
                 execute(phase, attempt, options, device["uuid"], self.fd, self.stop)
                 atomic(attempt / "elapsed.json", time.monotonic() - started)

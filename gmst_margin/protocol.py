@@ -1,4 +1,4 @@
-"""离线核验、冻结输入和生成私有引擎配置。"""
+"""离线核验、冻结输入和生成配对引擎配置。"""
 
 import ast
 from hashlib import sha256
@@ -96,8 +96,28 @@ def demo_hash(cases):
     return sha256(data.encode()).hexdigest()
 
 
+def engine_identity(src):
+    """Match one complete set. Individual files never select their own profile."""
+    hashes = {}
+    for name in PINS["engine"]:
+        path = src / name
+        require(path.is_file(), f"缺少 {name}")
+        hashes[name] = file_hash(path)
+    if hashes == PINS["engine"]:
+        profile = "historical"
+        allowed = set(hashes) | {"__pycache__"}
+    else:
+        require(hashes == PINS["portable_v1"], "引擎指纹不符或两版混装")
+        profile = "portable_v1"
+        allowed = set(hashes)
+        require(not src.is_symlink() and not any((src / n).is_symlink() for n in hashes),
+                "便携引擎须使用独立目录和普通文件")
+    require(all(p.name in allowed for p in src.iterdir()), "引擎目录存在额外文件")
+    return dict(profile=profile, sha256=digest(hashes))
+
+
 def inspect_engine(src):
-    verify_files(src, PINS["engine"])
+    engine_identity(src)
     module = ast.parse(read(src / "data.py"))
     cls = next(c for c in module.body if isinstance(c, ast.ClassDef) and c.name == "HotpotQA")
     examples = next(ast.literal_eval(n.value) for n in cls.body
@@ -146,7 +166,12 @@ def selected(path, ids, split):
 
 
 def slices(assets):
-    used_text = inspect_engine(assets / "src")
+    src = assets / "src"
+    used_text = inspect_engine(src)
+    if engine_identity(src)["profile"] == "portable_v1":
+        # Historical inputs may also be whole original splits. The portable
+        # profile requires the four exact files, including context and support.
+        verify_files(assets, PINS["assets"])
     used_ids = set()
     result = {}
     for split in ("train", "dev"):

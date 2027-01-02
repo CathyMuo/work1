@@ -11,7 +11,7 @@ from .accounting import accounting
 from .jobs import Run
 from .parallel import cancellation, ensure_running, requested
 from .protocol import (FUSION_TAU, PINS, REPO, TARGET, TOLERANCE, WEIGHTS, atomic,
-                       decision, digest, file_hash, inspect_engine, load, manifest_ids,
+                       decision, digest, engine_identity, file_hash, inspect_engine, load, manifest_ids,
                        next_threshold, prepare, require, seal, slices, verify_files)
 from .retrieval import settings
 from .scoring import compare
@@ -94,6 +94,7 @@ def formal(run, selection):
     seal(run.job / "calls.json", counts)
     seal(run.job / "summary.json", dict(
         protocol=run.identity, code=run.protocol["code"], pins=digest(PINS),
+        engine=run.protocol["engine"],
         index=digest(run.protocol["index"]), device=load(run.job / "device.json"),
         matches_historical_es=run.protocol["index"]["matches_historical_es"],
         train_order=PINS["train"]["order"], dev_order=PINS["dev"]["order"],
@@ -107,7 +108,8 @@ def inspect(src, train_ids, dev_ids):
     inspect_engine(src)
     for name, path in (("train", train_ids), ("dev", dev_ids)):
         manifest_ids(path, name)
-    return dict(engine=digest(PINS["engine"]), demos=PINS["demos"],
+    identity = engine_identity(src)
+    return dict(engine=identity["sha256"], engine_profile=identity["profile"], demos=PINS["demos"],
                 train=PINS["train"]["order"], dev=PINS["dev"]["order"],
                 initial_weights=WEIGHTS, fusion_tau=FUSION_TAU, margin_start=next_threshold([]),
                 command_inputs=["main.py -c request.json", "evaluate_.py --dir results/0"])
@@ -143,9 +145,13 @@ def launch(action):
     with (job / "launcher.lock").open("a") as lock, cancellation() as stop:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if (job / "protocol.json").exists():
-            require(load(job / "protocol.json").get("schema") == 2, "旧封存版本需另建 JOB")
+            frozen = load(job / "protocol.json")
+            require(frozen.get("schema") == 2 and
+                    frozen.get("engine") == engine_identity(assets / "src"),
+                    "旧封存版本或引擎不同，请另建 JOB")
         else:
-            require(not (job / "device.json").exists() and not any(job.glob("*/*/sealed.json")),
+            require(not (job / "device.json").exists() and not (job / "selection.json").exists()
+                    and not any(job.glob("*/*/sealed.json")) and not any(job.glob("*/*/*/dispatch.json")),
                     "发现缺少协议的旧封存，请检查 JOB")
         started = time.monotonic()
         stamp = time.time_ns()
@@ -190,7 +196,7 @@ def launch(action):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    audit = modes.add_parser("inspect", help="仅核验私有源码、示例和原题单")
+    audit = modes.add_parser("inspect", help="仅核验已登记引擎、示例和原题单")
     for arg in ("src", "train-ids", "dev-ids"):
         audit.add_argument("--" + arg, type=Path, required=True)
     for name in ("dry-run", "check", "smoke", "calibrate", "run", "all", "status"):

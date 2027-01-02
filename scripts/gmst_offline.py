@@ -13,13 +13,7 @@ from tempfile import TemporaryDirectory
 from gmst_margin.protocol import (PINS, REPO, file_hash, load, manifest_ids, model_stats,
                                   require, selected, slices, verify_files)
 
-# 只记录公开数据对应的冻结切片指纹，不内嵌题目、题号或旧引擎。
-DATA = {
-    "dev-qids.json": "3be02e20b28f257e51ef8426f2361e5a43be233fcbc0da43431fb5174475b375",
-    "train-qids.json": "c011d7b34c992b5df74145aa891e882ad3ff22427b58567f0b1b2198568aa772",
-    "dev.json": "9437d33a4451b58375c0fe8e7a594bf4b512cf47345a09edd20caacad20e3b06",
-    "train.json": "f7615059cfed3b35a549a1c3c8bfb5119387d24001d3d123056c7b47348f29ae",
-}
+DATA = PINS["assets"]
 FIELDS = {
     "train": ("supporting_facts", "level", "question", "context", "answer", "_id", "type"),
     "dev": ("_id", "answer", "question", "supporting_facts", "context", "type", "level"),
@@ -114,14 +108,23 @@ ADAPTER = "legacy_generation.py"
 PUBLIC = REPO / "factory_assets" / "gmst"
 
 
-def engine(assets, src=None):
-    """无 src 时只补发布的适配文件。只读挂载允许核验，不向其写入。"""
+def engine(assets, src=None, *, portable=False):
+    """Opt into a complete portable set, or retain the legacy import modes."""
+    require(not (portable and src is not None), "两版引擎不可混装")
     target = external(assets) / "src"
     external(target)
     require(assets.is_dir(), "先准备 ASSETS")
-    pins = PINS["engine"]
+    pins = PINS["portable_v1" if portable else "engine"]
     verify_files(PUBLIC, {ADAPTER: pins[ADAPTER]})
     sources = {ADAPTER: PUBLIC / ADAPTER}
+    if portable:
+        require(not target.is_symlink(), "不向 src 链接补文件")
+        verify_files(assets, DATA)
+        verify_files(PUBLIC, pins)
+        if target.exists():
+            require(target.is_dir() and all(f.name in pins and not f.is_symlink()
+                                            for f in target.iterdir()), "src 有额外文件或链接")
+        sources = {name: PUBLIC / name for name in pins}
     if src is not None:
         external(src)
         verify_files(src, {name: h for name, h in pins.items() if name != ADAPTER})
@@ -141,6 +144,8 @@ def engine(assets, src=None):
         with sources[name].open("rb") as source, (target / name).open("xb") as dest:
             shutil.copyfileobj(source, dest)
     verify_files(target, {name: pins[name] for name in sources})
+    if portable:
+        slices(assets)
     return len(missing)
 
 
@@ -156,7 +161,7 @@ def build(out, train, dev, src):
             engine(stage, src)
             slices(stage)
         stage.rename(out)
-    print("train=200 dev=1000", "六个引擎文件已核验" if src else "仅生成数据，仍需六个引擎文件")
+    print("train=200 dev=1000", "六个引擎文件已核验" if src else "仅生成数据，可用 engine --portable 补齐引擎")
 
 
 def inventory(directory):
@@ -242,7 +247,9 @@ def main():
     data.add_argument("--out", type=Path, required=True)
     copy = actions.add_parser("engine")
     copy.add_argument("--assets", type=Path, required=True)
-    copy.add_argument("--src", type=Path)
+    source = copy.add_mutually_exclusive_group()
+    source.add_argument("--src", type=Path)
+    source.add_argument("--portable", action="store_true", help="从当前分支补齐便携引擎")
     snap = actions.add_parser("snapshot")
     snap.add_argument("directory", type=Path)
     snap.add_argument("manifest", type=Path)
@@ -254,7 +261,7 @@ def main():
     if args.action == "build":
         build(args.out, args.train, args.dev, args.src)
     elif args.action == "engine":
-        print("新增文件数", engine(args.assets, args.src))
+        print("新增文件数", engine(args.assets, args.src, portable=args.portable))
     elif args.action == "verify":
         for f in args.files:
             check_release(external(f))

@@ -1,10 +1,15 @@
 # 厂内执行指南 · Qwen3-8B 在 HotpotQA 上的融合与纯间隔对照
 
-只运行本页这一组实验。两臂使用同一台机器、同一批已分配的同型卡、同一个只读 Wikipedia18 BM25 和同一份私有 GMST 引擎。训练集只用来按检索次数选阈值。正式评估 1,000 题，种子 42。即使本地有历史融合结果，也要在本环境完整跑两臂。保留所有方向的结果，禁止换种子、根据开发集调参或拼接旧分数。
+只运行本页这一组实验。两臂使用同一台机器、同一批已分配的同型卡、同一个只读 Wikipedia18 BM25 和同一版本的 GMST 引擎。训练集只用来按检索次数选阈值。正式评估 1,000 题，种子 42。即使本地有历史融合结果，也要在本环境完整跑两臂。保留所有方向的结果，禁止换种子、根据开发集调参或拼接旧分数。
 
-**第一次执行或遇到“请指定 ASSETS”时，先核第 1 节提交号，再按[离线准备与缺件处理](GMST_MARGIN_OFFLINE.md)操作。** 整包走 A，现场重建题单和切片走 B。两条路径都要核六个引擎原件。仓内已含[原样适配文件](factory_assets/gmst/legacy_generation.py)，其余五件走内部交接。C 给出[固定下载链接、字节数和 SHA-256](gmst-margin-sources.tsv)，D 说明如何取得索引快照指纹。只做标准库 `dry-run` 不用先安装 GPU 环境。配齐后回到第 3 节 `check` 和第 4 节四卡入口。
+**已有四份数据和 `src/legacy_generation.py` 时，按第 1 节克隆并核对提交，只需在仓库根执行以下两条命令。** `ASSETS` 沿用已导出的仓外绝对路径。首次应新增 5 件，重复执行新增 0 件。两步只用 Python 标准库，无需创建 `JOB` 或访问服务。
 
-**已有四份数据和 `src/legacy_generation.py`，但提示缺少 `data.py`** 时，直接用[五件补齐与验收](GMST_MARGIN_OFFLINE.md#五件补齐与验收)。沿用已有 `ASSETS`，不要重新抽题、覆盖目录或创建 `JOB`。依赖另按[离线轮子清单](gmst-margin-cp39-wheels.lock)核对。
+```bash
+CUDA_VISIBLE_DEVICES="" python -B -m scripts.gmst_offline engine --portable --assets "$ASSETS"
+CUDA_VISIBLE_DEVICES="" python -B -m gmst_margin dry-run
+```
+
+核对 `engine_profile=portable_v1`、`input_sizes.train=200` 和 `input_sizes.dev=1000`。五件都在[本分支](factory_assets/gmst/)，来源和裁剪见[声明](factory_assets/GMST_NOTICE.md)。缺输入数据时看[离线准备 B](GMST_MARGIN_OFFLINE.md#b现场生成四份输入)。若原有六件已齐，跳过补件，直接 `dry-run`，历史原版显示 `historical`。禁止合并两套源码。通过后核[离线轮子](GMST_MARGIN_OFFLINE.md#复用现场轮子)、模型和第 3 节服务，再按第 4 节四卡执行。
 
 ## 1. 取得分支和运行环境
 
@@ -23,6 +28,8 @@ export PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 export PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 ```
 
+**已有四份数据时，先回到页首补齐五件、验收题序。** 以下环境步骤仅用于后续正式预检、推理及评分。
+
 禁止在厂内构建 `pytrec-eval` 源码包，缺头文件时其构建脚本会主动联网。优先激活厂内已核的 GMST 环境。StepRead 的模型目录和索引服务可以先检查复用，其基础依赖、FlashRAG 题号和六条提示无法直接代用。原环境使用 Python 3.9、PyTorch 2.8.0 的 CUDA 12.8 构建、Transformers 4.51.3。若需另配，在专用环境从厂内已批准的离线轮子目录补齐依赖。下面的 `WHEELHOUSE` 需包含对应平台的 GPU 构建、英文 spaCy 模型及传递依赖。保留完整环境版本，不在共享环境就地升级。
 
 ```bash
@@ -34,7 +41,7 @@ CUDA_VISIBLE_DEVICES="" python -B -m scripts.gmst_offline env
 
 ## 2. 准备仓库外的原件
 
-由获授权的保管方在厂内挂载下列只读原件。已按[离线指南](GMST_MARGIN_OFFLINE.md)准备好完整 `ASSETS` 时，跳过本节的散件链接命令。可直接用已整理的 `ASSETS`。若以散件交付，设置下列变量后执行一次链接命令。以下旧式散件链接仅适用于六件齐备时，`PRIVATE_SRC` 指向原运行的源码目录，训练和开发材料各由题号清单与对应原始 JSON 两件组成。`ASSETS`、`JOB` 和 `QWEN3_DIR` 均为不同的仓库外绝对路径。`JOB` 留给启动器创建。
+页首两条命令已通过时，保留现有 `ASSETS`，跳过下方散件链接，另行指定 `QWEN3_DIR`、新 `JOB`。若以散件交付，设置下列变量后执行一次链接命令。以下旧式散件链接仅适用于六件齐备时，`PRIVATE_SRC` 指向原运行的源码目录，训练和开发材料各由题号清单与对应原始 JSON 两件组成。`ASSETS`、`JOB` 和 `QWEN3_DIR` 均为不同的仓库外绝对路径。`JOB` 留给启动器创建。
 
 ```bash
 export ASSETS JOB QWEN3_DIR
@@ -51,8 +58,8 @@ ln -s "$TRAIN_JSON" "$ASSETS/train.json"
 ln -s "$DEV_JSON"   "$ASSETS/dev.json"
 ```
 
-- 以历史融合运行的六个生效文件为准，逐文件 SHA-256 见 [pins.json](gmst_margin/pins.json) 的 `engine`。优先使用运行快照，不能仅比对项目名或 Git 分支。`src` 中只放这六个文件。由 `HotpotQA.examplars` 原序前八条生成示例，渲染后指纹以 `61b2e8c8fcc4` 开头。引擎初始草稿按原实现分块拼接，问题紧接 `Question:`。缺标续写沿用原评分器的 HotpotQA 指令模板。
-- `train-qids.json` 用独立的官方训练 200 题清单（抽取种子 20261015），`dev-qids.json` 用原开发 1,000 题清单。可用原清单对象或同序字符串数组。逐行题号加换行的 SHA-256 前缀分别为 `59a728e3790a` 和 `4b6a5cc919a9`。数据文件为原 HotpotQA 数组，每行对象含 `_id/question/answer/context`。优先使用同序预切片。也可给完整训练文件按清单提取、完整开发文件取前千，前提是题号、顺序和题面答案完全匹配。拒绝重复目标、缺题、错序及训练、开发和示例之间归一后题面重合。
+- [pins.json](gmst_margin/pins.json) 分别列出便携版 `portable_v1` 和历史版 `engine` 的六个 SHA-256。两版共用同一适配，其他五件须属于同一套。`src` 中只放这六个文件。由 `HotpotQA.examplars` 原序前八条生成示例，渲染后指纹以 `61b2e8c8fcc4` 开头。引擎初始草稿按原实现分块拼接，问题紧接 `Question:`。缺标续写沿用原评分器的 HotpotQA 指令模板。
+- `train-qids.json` 用独立的官方训练 200 题清单（抽取种子 20261015），`dev-qids.json` 用原开发 1,000 题清单。便携版只接受 `pins.json` 的 `assets` 四项完整文件指纹。下列宽格式仅供历史原版兼容，可用原清单对象或同序字符串数组。逐行题号加换行的 SHA-256 前缀分别为 `59a728e3790a` 和 `4b6a5cc919a9`。数据文件为原 HotpotQA 数组，每行对象含 `_id/question/answer/context`。优先使用同序预切片。也可给完整训练文件按清单提取、完整开发文件取前千，前提是题号、顺序和题面答案完全匹配。拒绝重复目标、缺题、错序及训练、开发和示例之间归一后题面重合。
 - `QWEN3_DIR` 指向 Qwen3-8B 原模型目录，含五份 safetensors、分片索引、分词器和配置，共 12 个核验文件。`check` 启动时读取并比对 `pins.json` 中的全部哈希。不得用量化、其他变体或额外覆盖文件。
 
 ```bash
@@ -150,9 +157,13 @@ python -B -m gmst_margin status
 
 四卡预跑首批分别执行融合、间隔点 1（0.3250）、点 2 的低分支（0.1625）和高分支（0.4875）。首点调用不超过 395 只读低分支，超过才读高分支。第二批从已确定的前两点计算点 3，并同时预跑点 4 的两种可能值。仅当第 4 点后仍无合格阈值才启动第三批，执行点 5 和点 6 的两支。第 5 点通过时不采纳任何第 6 点。并发完成顺序、未用点分数、调用和失败均不参与选点。每个候选单独保存在 `train-margin-序号-t万分位整数` 目录，只有 `selection.json` 的 `trials` 是判决路径。
 
-每次推理以 `main.py -c request.json`、评分以 `evaluate_.py --dir results/0` 的参数执行核过哈希的私有原文件。包装层绑定检索服务、限制本地加载并记录调用。每次独立运行从种子 42 开始，原始连续采样，BF16、推理 eager 注意力、单次生成上限 128、温度 0.7、top-p 0.8、top-k 20、重复惩罚 1.05。两个条件均保留 `trigger_policy=js_kl_margin` 和 `trigger_ablation=none`。按反向概率间隔、分布变化、注意力证据不足的顺序，融合权重为 0.45/0.35/0.20，纯间隔为 1/0/0，运行时逐次检查生效值。保留实词门控、EWMA（旧值权重 0.65）、严格大于阈值、原切点与回退、`real_words` 注意力查询（最多 35）和 BM25 前三段。同一实现仍计算辅助信号，纯间隔不代表删去注意力计算。原历史目录标签曾写 0.25，执行取 `hallucination_threshold=0.3047`。
+每次推理以 `main.py -c request.json`、评分以 `evaluate_.py --dir results/0` 的参数执行同一套已核验引擎。包装层绑定检索服务、限制本地加载并记录调用。每次独立运行从种子 42 开始，原始连续采样，BF16、推理 eager 注意力、单次生成上限 128、温度 0.7、top-p 0.8、top-k 20、重复惩罚 1.05。两个条件均保留 `trigger_policy=js_kl_margin` 和 `trigger_ablation=none`。按反向概率间隔、分布变化、注意力证据不足的顺序，融合权重为 0.45/0.35/0.20，纯间隔为 1/0/0，运行时逐次检查生效值。保留实词门控、EWMA（旧值权重 0.65）、严格大于阈值、原切点与回退、`real_words` 注意力查询（最多 35）和 BM25 前三段。同一实现仍计算辅助信号，纯间隔不代表删去注意力计算。原历史目录标签曾写 0.25，执行取 `hallucination_threshold=0.3047`。
+
+便携版保留历史组下标取分与首片截断，保留含 EOS 时的注意力行切片。删掉不参与当前决定的熵趋势诊断、其他任务与稠密检索路径。评分仍在缺标时才续写。CPU 固定张量和桩回放已核对新旧入口、查询与计分，不能由此推断真实 GPU 采样逐字相同或耗时相同。比较以本次同版本、同环境的两臂为准。
 
 ### 中断与重试
+
+`protocol.json` 与 `summary.json` 的 `engine` 记录实际 `profile` 和整套 `sha256`。启动预检、推理、评分前都要匹配封存版本。旧版 `JOB` 保留在原提交使用。本次新提交或换引擎请新建 `JOB`，不要复用旧选择或拼接结果。
 
 按 `Ctrl-C` 或发送 `SIGTERM` 后，启动器停止追加工作，终止并回收仍在运行的子进程。意外强杀启动器时子进程可继续持有作业锁，先由调度器确认原进程退出，不删锁、不抢占。普通单臂失败允许同批的其他臂完成封存。`status` 的 `unsealed` 表示尚未通过封存，结合调度器的进程状态区分在跑或中断。`failed` 可查阶段、卡号、退出码和原因，详见对应尝试的 `worker.log` 和 `failure.json`。
 

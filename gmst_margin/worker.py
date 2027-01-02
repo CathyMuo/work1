@@ -1,4 +1,4 @@
-"""在独立进程中执行已核验的私有入口，只增加传输适配和观测。"""
+"""在独立进程中执行已核验的引擎入口，只增加传输适配和观测。"""
 
 import os
 from pathlib import Path
@@ -6,7 +6,7 @@ import runpy
 import sys
 
 from .parallel import verify_visible
-from .protocol import (GENERATION, PINS, TERMS, atomic, demo_hash, load, require, verify_files)
+from .protocol import GENERATION, PINS, TERMS, atomic, demo_hash, engine_identity, load, require
 from .retrieval import Search
 
 
@@ -86,9 +86,7 @@ def main():
     require(phase in ("probe", "infer", "score"), "子进程阶段错误")
     opts = load(raw)
     src = Path(opts["src"])
-    verify_files(src, PINS["engine"])
-    require({p.name for p in src.iterdir()} <= set(PINS["engine"]) | {"__pycache__"},
-            "请仅在独立 src 目录放置已核六个引擎文件")
+    require(engine_identity(src) == opts["engine"], "子进程引擎与封存版本不符")
     import torch
     import transformers
 
@@ -103,14 +101,14 @@ def main():
     sys.path.pop(0)
     for module in private:
         require(Path(module.__file__).resolve() == (src / (module.__name__ + ".py")).resolve(),
-                "私有引擎模块路径冲突")
+                "引擎模块路径冲突")
     if phase == "probe":
         require(all(hasattr(generate.nlp, k) for k in ("pipe_names", "meta"))
                 and "tagger" in generate.nlp.pipe_names
                 and any(x in generate.nlp.pipe_names for x in ("parser", "senter", "sentencizer")),
                 "spaCy 缺词性或分句管线")
         require(transformers.__version__ == "4.51.3", "检查原版 Transformers 环境")
-        require(hasattr(data, "HotpotQA") and hasattr(retriever, "BM25"), "原引擎依赖未就绪")
+        require(hasattr(data, "HotpotQA") and hasattr(retriever, "BM25"), "引擎依赖未就绪")
         return
 
     verify_visible(torch, opts["gpu"])
