@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from gmst_margin.__main__ import calibrate, candidate, launch
-from gmst_margin.jobs import environment
+from gmst_margin.jobs import environment, execute
 from gmst_margin.parallel import allocation, cancellation, check_gpu, requested, run_child, verify_visible
 from gmst_margin.protocol import (GENERATION, PINS, TERMS, atomic, configuration, decision,
                                   demo_hash, digest, file_hash, load, next_threshold)
@@ -155,7 +155,7 @@ class TestSyntheticRun(unittest.TestCase):
                     patch.object(Search, "probe", return_value={"matches_historical_es": False}),
                     patch("gmst_margin.jobs.check_gpu", side_effect=gpu),
                     patch("gmst_margin.parallel.check_gpu", side_effect=gpu),
-                    patch("gmst_margin.jobs.execute", side_effect=self.worker)):
+                    patch("gmst_margin.jobs.run_child", side_effect=self.worker)):
             ctx.start()
             self.addCleanup(ctx.stop)
 
@@ -167,7 +167,13 @@ class TestSyntheticRun(unittest.TestCase):
             trials.append(dict(tau=tau, calls=count))
         return trials
 
-    def worker(self, phase, attempt, options, card, fd, stop):
+    def worker(self, command, stop, *, env, cwd, pass_fds, stdout, stderr):
+        self.assertEqual(command[:4], [sys.executable, "-B", "-m", "gmst_margin.worker"])
+        self.assertEqual(stderr, subprocess.STDOUT)
+        phase, path = command[4:]
+        attempt = Path(path).parent
+        options = load(path)
+        card = env["CUDA_VISIBLE_DEVICES"]
         if phase == "probe":
             self.assertEqual(card, "")
             return
@@ -405,6 +411,26 @@ class TestSyntheticRun(unittest.TestCase):
 
 
 class TestDevices(unittest.TestCase):
+    def test_execute_cpu_probe(self):
+        # 只更换工作目录中的 worker。真实 execute 和 run_child 负责启动、传锁和合并日志。
+        with TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            package = root / "gmst_margin"
+            package.mkdir()
+            (package / "__init__.py").touch()
+            (package / "worker.py").write_text(
+                "import json, os, pathlib, sys\n"
+                "phase, path = sys.argv[1:]\n"
+                "options = json.loads(pathlib.Path(path).read_text())\n"
+                "os.fstat(options['lock_fd'])\n"
+                "print(phase, repr(os.environ['CUDA_VISIBLE_DEVICES']))\n"
+                "print('probe stderr', file=sys.stderr)\n")
+            with (root / "launcher.lock").open("a") as lock, patch("gmst_margin.jobs.REPO", root):
+                fd = lock.fileno()
+                execute("probe", root, {"lock_fd": fd}, "", fd, threading.Event())
+            self.assertEqual((root / "worker.log").read_text().splitlines(),
+                             ["probe ''", "probe stderr"])
+
     def test_masks_and_identity(self):
         def query(args, **kwargs):
             index = args[2]
