@@ -2,37 +2,37 @@
 
 只运行本页这一组实验。两臂使用同一台机器、同一批已分配的同型卡、同一个只读 Wikipedia18 BM25 和同一份私有 GMST 引擎。训练集只用来按检索次数选阈值。正式评估 1,000 题，种子 42。即使本地有历史融合结果，也要在本环境完整跑两臂。保留所有方向的结果，禁止换种子、根据开发集调参或拼接旧分数。
 
+**第一次执行或遇到“请指定 ASSETS”时，先核第 1 节提交号，再按[离线准备与缺件处理](GMST_MARGIN_OFFLINE.md)操作。** 整包走 A，现场重建题单和切片走 B。两条路径都要核六个引擎原件。仓内已含[原样适配文件](factory_assets/gmst/legacy_generation.py)，其余五件走内部交接。C 给出[固定下载链接、字节数和 SHA-256](gmst-margin-sources.tsv)，D 说明如何取得索引快照指纹。只做标准库 `dry-run` 不用先安装 GPU 环境。配齐后回到第 3 节 `check` 和第 4 节四卡入口。
+
 ## 1. 取得分支和运行环境
 
-在 Linux 上的独立目录拉取已核准提交。由任务调度方提供 `APPROVED_COMMIT`（完整提交号）和下文的资产路径。缺原件、权限或服务时先返回缺项。不要启动其他队列。代码不需要公网检索、Infini-gram 或模型仓库访问。
+在 Linux 上的独立目录拉取已核准提交。由任务调度方提供 `APPROVED_COMMIT`（完整提交号）和下文的资产路径。缺原件、权限或服务时先返回缺项。不要启动其他队列。代码不需要公网检索、Infini-gram 或模型仓库访问。若已有核准的仓库镜像，可以用 `APPROVED_REPO` 指定其地址。已有独立克隆时也可在仓库内执行 `git fetch origin gmst/qwen3-hotpot-margin-factory`，核 `git rev-parse FETCH_HEAD` 与 `APPROVED_COMMIT` 相等并确认工作树干净，再执行 `git merge --ff-only FETCH_HEAD`。使用本次发布席核准的完整提交号，不将本地 HEAD 自行填作批准值。
 
 ```bash
 set -euo pipefail
 umask 077
 git clone --single-branch --branch gmst/qwen3-hotpot-margin-factory \
-  https://github.com/CathyMuo/work1.git gmst-margin
+  "${APPROVED_REPO:-https://github.com/CathyMuo/work1.git}" gmst-margin
 cd gmst-margin
 test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
 test -z "$(git status --porcelain)"
 unset PYTHONPATH
+export PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 export PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 ```
 
-优先激活厂内已核的 GMST 环境。StepRead 的模型目录和索引服务可以先检查复用，其基础依赖、FlashRAG 题号和六条提示无法直接代用。原环境使用 Python 3.9、PyTorch 2.8.0 的 CUDA 12.8 构建、Transformers 4.51.3。若需另配，在专用环境从厂内已批准的离线轮子目录补齐依赖。下面的 `WHEELHOUSE` 需包含对应平台的 GPU 构建、英文 spaCy 模型及传递依赖。保留完整环境版本，不在共享环境就地升级。
+禁止在厂内构建 `pytrec-eval` 源码包，缺头文件时其构建脚本会主动联网。优先激活厂内已核的 GMST 环境。StepRead 的模型目录和索引服务可以先检查复用，其基础依赖、FlashRAG 题号和六条提示无法直接代用。原环境使用 Python 3.9、PyTorch 2.8.0 的 CUDA 12.8 构建、Transformers 4.51.3。若需另配，在专用环境从厂内已批准的离线轮子目录补齐依赖。下面的 `WHEELHOUSE` 需包含对应平台的 GPU 构建、英文 spaCy 模型及传递依赖。保留完整环境版本，不在共享环境就地升级。
 
 ```bash
 # 仅在缺少既有环境时执行本段，先激活匹配 Python 和驱动的独立环境
-python -m pip install --no-index --find-links "$WHEELHOUSE" \
-  torch==2.8.0 transformers==4.51.3 tokenizers==0.21.4 accelerate==1.10.1 \
-  spacy==3.7.2 en-core-web-sm==3.7.1 datasets==2.14.1 pyarrow==20.0.0 \
-  pandas==2.3.3 numpy==1.26.4 tqdm==4.67.3 beir==1.0.1 elasticsearch==7.9.1 \
-  sentence-transformers==4.0.1 faiss-cpu==1.13.0 safetensors==0.7.0
+python -m pip install --no-index --only-binary=:all: --find-links "$WHEELHOUSE" -r gmst-margin-requirements.txt
 python -m pip check
+CUDA_VISIBLE_DEVICES="" python -B -m scripts.gmst_offline env
 ```
 
 ## 2. 准备仓库外的原件
 
-由获授权的保管方在厂内挂载下列只读原件。可直接用已整理的 `ASSETS`。若以散件交付，设置下列变量后执行一次链接命令。`PRIVATE_SRC` 指向原运行的源码目录，训练和开发材料各由题号清单与对应原始 JSON 两件组成。`ASSETS`、`JOB` 和 `QWEN3_DIR` 均为不同的仓库外绝对路径。`JOB` 留给启动器创建。
+由获授权的保管方在厂内挂载下列只读原件。已按[离线指南](GMST_MARGIN_OFFLINE.md)准备好完整 `ASSETS` 时，跳过本节的散件链接命令。可直接用已整理的 `ASSETS`。若以散件交付，设置下列变量后执行一次链接命令。以下旧式散件链接仅适用于六件齐备时，`PRIVATE_SRC` 指向原运行的源码目录，训练和开发材料各由题号清单与对应原始 JSON 两件组成。`ASSETS`、`JOB` 和 `QWEN3_DIR` 均为不同的仓库外绝对路径。`JOB` 留给启动器创建。
 
 ```bash
 export ASSETS JOB QWEN3_DIR
@@ -78,19 +78,23 @@ python scripts/bm25_shim.py --index "$INDEX_DIR" --port 9200
 
 ```bash
 # 在推理环境选择一套服务，BM25_URL 由现场注入
-export BM25_URL BM25_KIND
-: "$BM25_URL" "$BM25_KIND"
+export ASSETS JOB QWEN3_DIR BM25_URL BM25_KIND
+: "${ASSETS:?}" "${JOB:?}" "${QWEN3_DIR:?}" "${BM25_URL:?}" "${BM25_KIND:?}"
 if [ "$BM25_KIND" = shim ]; then
-  (cd "$INDEX_DIR" && sha256sum --check "$INDEX_MANIFEST")
-  WIKI_SNAPSHOT=$(sha256sum "$INDEX_MANIFEST" | cut -d ' ' -f 1)
+  : "${WIKI_SNAPSHOT:?需保管方确认的索引清单摘要}"
+  if [ -n "${INDEX_DIR:-}" ]; then
+    test "$(sha256sum "$INDEX_MANIFEST" | cut -d ' ' -f 1)" = "$WIKI_SNAPSHOT"
+    (cd "$INDEX_DIR" && sha256sum --strict --check "$INDEX_MANIFEST")
+  fi
   export WIKI_SNAPSHOT
 else
   unset WIKI_SNAPSHOT
 fi
-python -B -m gmst_margin check
+CUDA_VISIBLE_DEVICES="" python -B -m scripts.gmst_offline env
+CUDA_VISIBLE_DEVICES="" python -B -m gmst_margin check
 ```
 
-远端托管的 shim 由保管方先校验索引并传入 `WIKI_SNAPSHOT`，可省略本机 `sha256sum` 两步。shim 用单字段和 StandardAnalyzer，未拆出原 ES 的标题字段。服务探针不能证明完整语料相同。`matches_historical_es` 仅表示文档数、UUID、映射与分段摘要是否匹配参考值。即便匹配，仍只比较本次同环境的两臂。`check` 不生成文本，子进程屏蔽 GPU，实测引擎导入、Transformers 版本和 spaCy 词性与分句管线。预检会访问指定的内网服务并在 `JOB` 冻结输入、环境和探针。
+远端托管的 shim 由保管方先校验索引并传入 `WIKI_SNAPSHOT`，推理环境不设置 `INDEX_DIR`。本机清单必须用绝对路径，已有清单需先核来源、完整性及与在服目录的对应关系。shim 用单字段和 StandardAnalyzer，未拆出原 ES 的标题字段。服务探针不能证明完整语料相同。`matches_historical_es` 仅表示文档数、UUID、映射与分段摘要是否匹配参考值。即便匹配，仍只比较本次同环境的两臂。`check` 不生成文本，子进程屏蔽 GPU，实测引擎导入、Transformers 版本和 spaCy 词性与分句管线。预检会访问指定的内网服务并在 `JOB` 冻结输入、环境和探针。
 
 ## 4. 单机四卡执行和恢复
 

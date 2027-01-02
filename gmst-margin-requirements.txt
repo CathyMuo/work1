@@ -1,0 +1,17 @@
+torch==2.8.0
+transformers==4.51.3
+tokenizers==0.21.4
+accelerate==1.10.1
+spacy==3.7.2
+en-core-web-sm==3.7.1
+datasets==2.14.1
+pyarrow==20.0.0
+pandas==2.3.3
+numpy==1.26.4
+tqdm==4.67.3
+beir==1.0.1
+elasticsearch==7.9.1
+sentence-transformers==4.0.1
+faiss-cpu==1.13.0
+safetensors==0.7.0
+pytrec-eval==0.5
