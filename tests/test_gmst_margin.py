@@ -1,7 +1,14 @@
 """无网络、无模型的合成协议测试。"""
 from collections import Counter
 from hashlib import sha256
+import fcntl
 import json
+import signal
+import subprocess
+import sys
+import threading
+from concurrent.futures import Future
+from itertools import product
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,13 +16,19 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from gmst_margin.__main__ import launch
-from gmst_margin.jobs import check_gpu, environment
+from gmst_margin.__main__ import calibrate, candidate, launch
+from gmst_margin.jobs import environment
+from gmst_margin.parallel import allocation, cancellation, check_gpu, requested, run_child, verify_visible
 from gmst_margin.protocol import (GENERATION, PINS, TERMS, atomic, configuration, decision,
                                   demo_hash, digest, file_hash, load, next_threshold)
 from gmst_margin.retrieval import Search, _dial, settings
 from gmst_margin.scoring import COUNTERS, DISABLED, compare, outputs, scored
 from gmst_margin.worker import observe_loaders, validate_trigger
+
+
+def gpu(card):
+    return dict(index=card, uuid="GPU-00000000-0000-0000-0000-" + card.zfill(12),
+                driver="mock-driver", name="NVIDIA H800", memory_mib=81000)
 
 
 def lines(path, rows):
@@ -127,27 +140,56 @@ class TestSyntheticRun(unittest.TestCase):
             pins[split] = dict(n=n, order=sha256("".join(q+"\n" for q in ids).encode()).hexdigest(),
                                content=digest([[r["_id"], r["question"], "blue"] for r in rows]))
         self.calls = {"train-fusion": 395, "dev-fusion": 1800, "dev-margin": 1901}
-        self.calls.update({f"train-margin-{i}": c for i, c in enumerate([560, 330, 410, 380], 1)})
+        self.path = self.route([560, 330, 410, 380])
+        self.barriers = {}
+        self.by_card = {}
+        self.mutex = threading.Lock()
+        self.active = set()
         self.seen = Counter()
         self.interrupt = None
         for ctx in (patch.dict(PINS, pins),
                     patch.dict(os.environ, ASSETS=str(self.assets), JOB=str(self.job), GPU="0",
+                               GPUS="", GMST_LOOKAHEAD="0",
                                QWEN3_DIR=str(root / "model"), BM25_KIND="es", BM25_URL="http://local/wiki"),
                     patch("gmst_margin.jobs.packages", return_value={"mock": True}),
                     patch.object(Search, "probe", return_value={"matches_historical_es": False}),
-                    patch("gmst_margin.jobs.check_gpu", return_value="cpu-test"),
+                    patch("gmst_margin.jobs.check_gpu", side_effect=gpu),
+                    patch("gmst_margin.parallel.check_gpu", side_effect=gpu),
                     patch("gmst_margin.jobs.execute", side_effect=self.worker)):
             ctx.start()
             self.addCleanup(ctx.stop)
 
-    def worker(self, phase, attempt, options, card, fd):
+    def route(self, totals):
+        trials = []
+        for i, count in enumerate(totals, 1):
+            tau = next_threshold(trials)
+            self.calls[candidate(i, tau)[0]] = count
+            trials.append(dict(tau=tau, calls=count))
+        return trials
+
+    def worker(self, phase, attempt, options, card, fd, stop):
         if phase == "probe":
             self.assertEqual(card, "")
             return
         label = attempt.parent.parent.name
-        self.seen[label, phase] += 1
-        if self.interrupt == (label, phase):
-            raise InterruptedError
+        key = label, phase
+        with self.mutex:
+            self.assertNotIn(card, self.active)
+            self.active.add(card)
+            self.seen[key] += 1
+            self.by_card[key] = card
+        try:
+            self.assertEqual(options["gpu"]["id"], digest(card))
+            if key in self.barriers:
+                self.barriers[key].wait(timeout=15)
+            if self.interrupt == key:
+                raise InterruptedError("mock stop")
+            self.frozen_outputs(phase, attempt, options, label)
+        finally:
+            with self.mutex:
+                self.active.remove(card)
+
+    def frozen_outputs(self, phase, attempt, options, label):
         cfg = load(options["config"])
         result = Path(options["result"])
         n = cfg["sample"]
@@ -156,8 +198,8 @@ class TestSyntheticRun(unittest.TestCase):
         if phase == "infer":
             result.mkdir(parents=True)
             atomic(result / "config.json", dict(cfg, config_path=options["config"], output_dir=str(result)))
-            total = self.calls.get(label, 10)
-            stats.update(searches=total, risk_checks=n,
+            total = self.calls.get(label, 395 if label.startswith('train-margin-') else 10)
+            stats.update(searches=total, search_seconds=1.0, risk_checks=n,
                          weights={k: cfg[f"trigger_{k}_weight"] for k in TERMS})
             predictions = []
             for i, qid in enumerate(load(cfg["qid_list_path"])[:n]):
@@ -209,7 +251,7 @@ class TestSyntheticRun(unittest.TestCase):
             launch("run")
 
     def test_failed_calibration(self):
-        self.calls.update({f"train-margin-{i}": 500 for i in range(1, 7)})
+        self.route([500] * 6)
         with self.assertRaisesRegex(ValueError, "训练调用失配"):
             launch("all")
         self.assertFalse((self.job / "dev-fusion").exists())
@@ -252,8 +294,208 @@ class TestSyntheticRun(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "训练调用失配"):
             launch("all")
         self.assertEqual(load(self.job / "selection.json")["state"], "fusion_outside_target")
-        self.assertNotIn(("train-margin-1", "infer"), self.seen)
+        self.assertNotIn((candidate(1, .325)[0], "infer"), self.seen)
 
+    def four_cards(self):
+        os.environ.update(GPU="", GPUS="3,1,0,2", GMST_LOOKAHEAD="1")
+
+    def test_four_cards_agree_with_serial(self):
+        serial = launch("all")
+        self.assertEqual(load(self.job / "accounting.json")["sealed_inference_items"], 3020)
+        self.job = self.job.parent / "parallel"
+        os.environ["JOB"] = str(self.job)
+        self.four_cards()
+        root = candidate(1, .325)[0]
+        low, high = candidate(2, .1625)[0], candidate(2, .4875)[0]
+        for labels, phase in ((["smoke-fusion", "smoke-margin"], "infer"),
+                              (["train-fusion", root, low, high], "infer"),
+                              (["dev-fusion", "dev-margin"], "infer"),
+                              (["dev-fusion", "dev-margin"], "score")):
+            barrier = threading.Barrier(len(labels))
+            self.barriers.update({(label, phase): barrier for label in labels})
+        report = launch("all")
+        self.assertFalse(self.active)
+        self.assertEqual([self.by_card[k, "infer"] for k in ("train-fusion", root, low, high)],
+                         [gpu(i)["uuid"] for i in "3102"])
+        self.assertEqual(report["selection"], serial["selection"])
+        self.assertEqual(report["selection"]["trials"], self.path)
+        self.assertEqual(report["paired"], serial["paired"])
+        self.assertEqual(report["per_item_sha256"], serial["per_item_sha256"])
+        cost = load(self.job / "accounting.json")
+        self.assertEqual((cost["sealed_inference_items"], cost["unused_items"]), (3420, 400))
+        self.assertEqual(cost["unused_searches"], 790)
+        self.assertEqual(cost["sealed_search_seconds"], 11)
+        self.assertEqual(len({a["label"] for a in cost["attempts"] if a["phase"] == "infer"}), 11)
+        self.assertEqual(len(list(self.job.glob("dev-*/infer/*/results/0/output.txt"))), 2)
+        for arm in ("fusion", "margin"):
+            self.assertEqual(len(load(self.job / "calls.json")[arm]), 1000)
+
+    def test_ignored_failed_branch_and_fallback(self):
+        self.four_cards()
+        low = candidate(2, .1625)[0]
+        self.interrupt = (low, "infer")
+        chosen = launch("calibrate")
+        self.assertEqual(chosen["trials"], self.path)
+        row, = [a for a in load(self.job / "accounting.json")["attempts"] if a["label"] == low]
+        self.assertEqual((row["state"], row["selection_role"]), ("failed", "unused"))
+        self.interrupt = ("dev-fusion", "score")
+        with self.assertRaises(InterruptedError):
+            launch("run")
+        self.assertTrue((self.job / "dev-margin" / "score" / "sealed.json").is_file())
+        self.assertFalse((self.job / "summary.json").exists())
+        self.interrupt = None
+        os.environ.update(GPUS="", GPU="2")
+        result = launch("all")
+        self.assertEqual(self.seen["dev-fusion", "score"], 2)
+        self.assertEqual(self.seen["dev-fusion", "infer"], 1)
+        self.assertEqual(self.seen["dev-margin", "score"], 1)
+        self.assertEqual(self.by_card["dev-fusion", "score"], gpu("2")["uuid"])
+        self.assertEqual(self.seen[low, "infer"], 1)
+        self.assertEqual(result["selection"], chosen)
+        for changes in ({"GPU": "9"}, {"GMST_LOOKAHEAD": "0"}):
+            with patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                launch("all")
+        with patch("gmst_margin.parallel.socket.gethostname", return_value="new-host"), \
+                self.assertRaisesRegex(ValueError, "封存"):
+            launch("run")
+
+    def test_required_failed_branch_retried(self):
+        self.four_cards()
+        high = candidate(2, .4875)[0]
+        self.interrupt = (high, "infer")
+        with self.assertRaises(InterruptedError):
+            launch("run")
+        self.assertFalse((self.job / "selection.json").exists())
+        self.assertFalse(list(self.job.glob("dev-*")))
+        self.interrupt = None
+        self.assertEqual(launch("calibrate")["trials"], self.path)
+        self.assertEqual(self.seen[candidate(1, .325)[0], "infer"], 1)
+        self.assertEqual(self.seen[candidate(2, .1625)[0], "infer"], 1)
+        self.assertEqual(self.seen[high, "infer"], 2)
+
+    def test_parallel_failure_gates(self):
+        self.four_cards()
+        self.route([500] * 6)
+        with self.assertRaisesRegex(ValueError, "训练调用失配"):
+            launch("all")
+        self.assertFalse(list(self.job.glob("dev-*")))
+        self.assertEqual(load(self.job / "accounting.json")["unused_items"], 600)
+        self.job = self.job.parent / "drift"
+        os.environ["JOB"] = str(self.job)
+        self.calls["train-fusion"] = 374
+        with self.assertRaisesRegex(ValueError, "训练调用失配"):
+            launch("all")
+        self.assertEqual(load(self.job / "selection.json")["trials"], [])
+        self.assertFalse(list(self.job.glob("dev-*")))
+        self.assertEqual(load(self.job / "accounting.json")["unused_items"], 600)
+
+    def test_on_demand_lock_and_version(self):
+        os.environ.update(GPU="", GPUS="3,1", GMST_LOOKAHEAD="0")
+        self.assertEqual(launch("calibrate")["trials"], self.path)
+        self.assertEqual(load(self.job / "accounting.json")["unused_items"], 0)
+        self.assertEqual(self.by_card[candidate(1, .325)[0], "infer"], gpu("1")["uuid"])
+        with (self.job / "launcher.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                launch("run")
+        atomic(self.job / "protocol.json", {"code": "old"})
+        with self.assertRaisesRegex(ValueError, "封存"):
+            launch("run")
+        self.assertFalse(list(self.job.glob("dev-*")))
+
+
+class TestDevices(unittest.TestCase):
+    def test_masks_and_identity(self):
+        def query(args, **kwargs):
+            index = args[2]
+            if index.startswith("GPU-"):
+                index = str(int(index[-4:]))
+            row = gpu(index)
+            return ", ".join(str(row[field]) for field in
+                             ("index", "uuid", "name", "driver", "memory_mib"))
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "2,0", "NVIDIA_VISIBLE_DEVICES": "all",
+                                     "GMST_LOOKAHEAD": "0"}), \
+                patch("subprocess.check_output", side_effect=query), TemporaryDirectory() as td:
+            self.assertEqual(check_gpu(gpu("2")["uuid"]), gpu("2"))
+            with self.assertRaises(ValueError):
+                check_gpu(gpu("1")["uuid"])
+            with self.assertRaisesRegex(ValueError, "重复"):
+                allocation(Path(td), ["2", gpu("2")["uuid"]])
+            plan, _ = allocation(Path(td), ["2", "0"])
+            self.assertEqual(len(plan["devices"]), 2)
+            _, devices = allocation(Path(td), ["0", "2"])
+            self.assertEqual([d["index"] for d in devices], ["2", "0"])
+            with patch.dict(os.environ, {"NVIDIA_VISIBLE_DEVICES": "0"}), self.assertRaises(ValueError):
+                check_gpu("2")
+        with TemporaryDirectory() as td, patch.dict(os.environ, GMST_LOOKAHEAD="0"):
+            for key, value in (("name", "A100"), ("driver", "other"), ("memory_mib", 41000)):
+                with patch("gmst_margin.parallel.check_gpu", side_effect=[gpu("0"), dict(gpu("1"), **{key:value})]), \
+                        self.assertRaisesRegex(ValueError, "不一致"):
+                    allocation(Path(td), ["0", "1"])
+        for single, multi in (("", ""), ("0", "0,1"), ("", "1,1"), ("0,1", ""),
+                              ("", "0,1,2,3,4"), ("", "1,,2"), ("", "01,2")):
+            with patch.dict(os.environ, GPU=single, GPUS=multi), self.assertRaises(ValueError):
+                requested()
+
+    def test_child_visibility(self):
+        device = gpu("0")
+        props = SimpleNamespace(name=device["name"], uuid=device["uuid"][4:])
+        torch = SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 1, is_bf16_supported=lambda: True,
+                                                      get_device_properties=lambda _: props))
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=device["uuid"]):
+            expected = dict(name=device["name"], id=digest(device["uuid"]))
+            verify_visible(torch, expected)
+            props.uuid = gpu("1")["uuid"]
+            with self.assertRaises(ValueError):
+                verify_visible(torch, expected)
+
+    def test_child_reaped_on_stop(self):
+        with TemporaryDirectory() as td, cancellation() as stop:
+            pid = Path(td) / "child"
+            code = ("import pathlib,os,time,sys; pathlib.Path(sys.argv[1]).write_text(str(os.getpid()));"
+                    "time.sleep(30)")
+            def cancel():
+                for _ in range(300):
+                    if pid.exists():
+                        break
+                    stop.wait(.01)
+                stop.set()
+            thread = threading.Thread(target=cancel)
+            thread.start()
+            with self.assertRaises(InterruptedError):
+                run_child([sys.executable, "-B", "-c", code, str(pid)], stop)
+            thread.join()
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid.read_text()), 0)
+        with cancellation() as stop:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            self.assertTrue(stop.is_set())
+        with self.assertRaises(subprocess.CalledProcessError):
+            run_child([sys.executable, "-B", "-c", "raise SystemExit(7)"], threading.Event())
+
+
+class TestBisection(unittest.TestCase):
+    def test_each_direction_and_stopping_depth(self):
+        # 无关路径故意都给最优的 395；只允许串行算法实际走过的节点进入判决。
+        for depth in (4, 5, 6):
+            for sides in product((320, 450), repeat=depth-1):
+                expected = []
+                for calls in sides + (395,):
+                    expected.append(dict(tau=next_threshold(expected), calls=calls))
+                counts = {t["tau"]:t["calls"] for t in expected}
+                def batch(tasks):
+                    answers = {}
+                    for label, arm, _, _, tau in reversed(tasks):
+                        f = Future()
+                        f.set_result((None, {"calls": counts.get(tau, 395) if arm == "margin" else 395}))
+                        answers[label] = f
+                    return answers
+                with TemporaryDirectory() as td:
+                    run = SimpleNamespace(devices=range(4), lookahead=True, identity="mock",
+                                          job=Path(td), batch=batch)
+                    result = calibrate(run)
+                    self.assertEqual(result["trials"], expected)
+                    self.assertEqual(result["tau"], expected[-1]["tau"])
 
 if __name__ == "__main__":
     unittest.main()

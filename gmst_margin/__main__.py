@@ -1,12 +1,15 @@
-"""HotpotQA 单 GPU 顺序运行入口。"""
+"""HotpotQA 同机独立单卡进程入口。"""
 
 import argparse
 import fcntl
 import json
 import os
 from pathlib import Path
+import time
 
+from .accounting import accounting
 from .jobs import Run
+from .parallel import cancellation, ensure_running, requested
 from .protocol import (FUSION_TAU, PINS, REPO, TARGET, TOLERANCE, WEIGHTS, atomic,
                        decision, digest, file_hash, inspect_engine, load, manifest_ids,
                        next_threshold, prepare, require, seal, slices, verify_files)
@@ -16,8 +19,10 @@ from .scoring import compare
 
 def smoke(run):
     summary = {}
-    for arm, tau in (("fusion", FUSION_TAU), ("margin", next_threshold([]))):
-        predictions, info = run.evaluate(f"smoke-{arm}", arm, "train", 10, tau, score=True)
+    arms = (("fusion", FUSION_TAU), ("margin", next_threshold([])))
+    jobs = run.batch([(f"smoke-{arm}", arm, "train", 10, tau, True) for arm, tau in arms])
+    for arm, _ in arms:
+        predictions, info = jobs[f"smoke-{arm}"].result()
         if arm == "fusion":
             fingerprint = digest([[o["qid"], o["prediction"], o["retrieve_count"]]
                                   for o in predictions])
@@ -27,16 +32,42 @@ def smoke(run):
     return summary
 
 
+def candidate(number, tau):
+    return (f"train-margin-{number}-t{round(tau * 10000):04d}", "margin", "train", 200, tau)
+
+
+def wave(run, trials):
+    number = len(trials) + 1
+    tau = next_threshold(trials)
+    root = candidate(number, tau)
+    tasks = [root]
+    # 已封存的父节点只做回放，不再派发两条可能的子路径。
+    if (run.lookahead and number in (1, 3, 5) and len(run.devices) >= 3
+            and not (run.job / root[0] / "infer" / "sealed.json").exists()):
+        for count in (TARGET, TARGET + 1):
+            child = next_threshold(trials + [dict(tau=tau, calls=count)])
+            tasks.append(candidate(number + 1, child))
+    return tasks
+
+
 def calibrate(run):
-    # 同场重测固定融合点，绝不以新的观测值替换历史目标。
-    _, reference = run.evaluate("train-fusion", "fusion", "train", 200, FUSION_TAU)
+    fusion = ("train-fusion", "fusion", "train", 200, FUSION_TAU)
     trials = []
+    initial = [fusion]
+    if len(run.devices) > 1 and not (run.job / fusion[0] / "infer" / "sealed.json").exists():
+        initial += wave(run, trials)
+    pending = run.batch(initial)
+    _, reference = pending[fusion[0]].result()
     result = None
     if abs(reference["calls"] - TARGET) > TOLERANCE:
         result = dict(state="fusion_outside_target")
+    # 只有串行二分实际访问的 Future 可被取值。未用预跑即使失败也不可改变路径。
     while result is None:
         tau = next_threshold(trials)
-        _, info = run.evaluate(f"train-margin-{len(trials)+1}", "margin", "train", 200, tau)
+        key = candidate(len(trials) + 1, tau)[0]
+        if key not in pending:
+            pending = run.batch(wave(run, trials))
+        _, info = pending[key].result()
         trials.append(dict(tau=tau, calls=info["calls"]))
         result = decision(trials)
     report = dict(protocol=run.identity, target=TARGET, fusion_calls=reference["calls"],
@@ -50,8 +81,10 @@ def formal(run, selection):
     require(selection["state"] == "selected" and selection["protocol"] == run.identity
             and load(run.job / "selection.json") == selection, "校准未封存")
     reports, counts = {}, {}
-    for arm, tau in (("fusion", FUSION_TAU), ("margin", selection["tau"])):
-        predictions, info = run.evaluate(f"dev-{arm}", arm, "dev", 1000, tau, score=True)
+    arms = (("fusion", FUSION_TAU), ("margin", selection["tau"]))
+    jobs = run.batch([(f"dev-{arm}", arm, "dev", 1000, tau, True) for arm, tau in arms])
+    for arm, tau in arms:
+        predictions, info = jobs[f"dev-{arm}"].result()
         counts[arm] = [o["retrieve_count"] for o in predictions]
         reports[arm] = dict(tau=tau, **info)
     paired = compare(counts["fusion"], counts["margin"])
@@ -105,29 +138,52 @@ def launch(action):
     require(not job.is_relative_to(model) and not job.is_relative_to(assets),
             "JOB 需独立于模型和原始数据目录")
     service = settings(required("BM25_URL"), required("BM25_KIND"), os.getenv("WIKI_SNAPSHOT", ""))
-    card = "" if action == "check" else required("GPU")
+    cards = [] if action == "check" else requested()
     job.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (job / "launcher.lock").open("a") as lock:
+    with (job / "launcher.lock").open("a") as lock, cancellation() as stop:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        atomic(job / "state.json", {"state": "checking", "action": action})
+        if (job / "protocol.json").exists():
+            require(load(job / "protocol.json").get("schema") == 2, "旧封存版本需另建 JOB")
+        else:
+            require(not (job / "device.json").exists() and not any(job.glob("*/*/sealed.json")),
+                    "发现缺少协议的旧封存，请检查 JOB")
+        started = time.monotonic()
+        stamp = time.time_ns()
+        state = dict(state="checking", action=action, started_ns=stamp)
+        atomic(job / "state.json", state)
         try:
             verify_files(model, PINS["model"])
             prepare(job, groups)
-            run = Run(job, assets, model, service, groups, card, lock.fileno())
+            run = Run(job, assets, model, service, groups, cards, lock.fileno(), stop)
             run.preflight()
+            state.update(protocol=run.identity)
             result = dict(state="checked", protocol=run.identity)
             if action != "check":
-                atomic(job / "state.json", dict(state="running", action=action, protocol=run.identity))
+                state.update(state="running", cards=[d["index"] for d in run.devices],
+                             lookahead=run.lookahead)
+                atomic(job / "state.json", state)
                 result = smoke(run)
             if action in ("calibrate", "run", "all"):
                 result = calibrate(run)
             if action in ("run", "all"):
                 result = formal(run, result)
+            ensure_running(stop)
+            state["state"] = "completed"
         except BaseException as error:
-            atomic(job / "state.json", dict(state="stopped", action=action,
-                                             error=type(error).__name__))
+            state.update(state="stopped", error=type(error).__name__, reason=str(error)[:350])
             raise
-        atomic(job / "state.json", dict(state="completed", action=action, protocol=run.identity))
+        finally:
+            state["wall_seconds"] = time.monotonic() - started
+            atomic(job / "invocations" / f"{stamp}.json", state)
+            try:
+                atomic(job / "accounting.json", accounting(job))
+            except (ValueError, KeyError, TypeError, OSError) as error:
+                state["accounting_error"] = str(error)[:350]
+                if state["state"] != "stopped":
+                    state["state"] = "stopped"
+                    raise
+            finally:
+                atomic(job / "state.json", state)
         return result
 
 
@@ -145,8 +201,7 @@ def main(argv=None):
         result = inspect(args.src, args.train_ids, args.dev_ids)
     elif args.action == "status":
         job = directory("JOB")
-        result = dict(last=load(job / "state.json"),
-                      sealed=sorted(str(p.parent.relative_to(job)) for p in job.glob("*/*/sealed.json")))
+        result = dict(last=load(job / "state.json"), **accounting(job))
         if (job / "selection.json").is_file():
             result["selection"] = load(job / "selection.json")
     else:

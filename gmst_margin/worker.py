@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import sys
 
+from .parallel import verify_visible
 from .protocol import (GENERATION, PINS, TERMS, atomic, demo_hash, load, require, verify_files)
 from .retrieval import Search
 
@@ -112,7 +113,7 @@ def main():
         require(hasattr(data, "HotpotQA") and hasattr(retriever, "BM25"), "原引擎依赖未就绪")
         return
 
-    require(torch.cuda.device_count() == 1 and torch.cuda.is_bf16_supported(), "需要单张 BF16 GPU")
+    verify_visible(torch, opts["gpu"])
     cfg = load(opts["config"])
     stats = dict(risk_checks=0, model_calls=0, input_tokens=0, output_tokens=0, attention_forwards=0)
     observe_loaders(transformers, cfg["model_name_or_path"], stats, phase)
@@ -129,6 +130,7 @@ def main():
     if phase == "infer":
         require(stats["risk_checks"] > 0, "未实际执行融合检测分支")
         stats["searches"] = backend.calls
+        stats["search_seconds"] = backend.seconds
     stats["peak_allocated"] = torch.cuda.max_memory_allocated()
     stats["peak_reserved"] = torch.cuda.max_memory_reserved()
     atomic(Path(opts["observation"]), stats)

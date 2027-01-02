@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import socket
+import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -68,6 +69,7 @@ class Search:
         self.index = options["index"]
         self.es = self
         self.calls = 0
+        self.seconds = 0.0
 
     def binding(self, index_name, hostname, initialize, number_of_shards):
         require(index_name == self.index and not initialize, "引擎检索索引不符")
@@ -96,7 +98,9 @@ class Search:
         require(index == self.index and size == 3 and search_type == "dfs_query_then_fetch"
                 and clause["fields"] == ["txt", "title"] and clause["type"] == "best_fields"
                 and clause["tie_breaker"] == 0.5, "BM25 查询协议变化")
+        started = time.monotonic()
         result = self.request("/_search?search_type=dfs_query_then_fetch&size=3", body)
+        self.seconds += time.monotonic() - started
         hits = result["hits"]["hits"]
         require(isinstance(hits, list) and len(hits) <= 3 and
                 all(isinstance(h["_source"]["txt"], str) and h["_source"]["txt"].strip()

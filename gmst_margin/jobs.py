@@ -1,13 +1,14 @@
 """保留每次尝试，按整次推理或整次评分恢复。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import time
 
+from .parallel import allocation, check_gpu, ensure_running, run_child
 from .protocol import (GENERATION, HERE, PINS, REPO, TERMS, atomic, configuration,
                        digest, file_hash, load, model_stats, prepared_files, require, seal)
 from .retrieval import Search
@@ -25,17 +26,6 @@ def environment(card):
                HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", NO_PROXY="localhost", no_proxy="localhost")
     return env
-
-
-def check_gpu(card):
-    require(card.isascii() and card.isdecimal() and str(int(card)) == card, "仅指定一张获分配的 GPU")
-    allowed = os.getenv("CUDA_VISIBLE_DEVICES")
-    require(allowed is None or card in allowed.split(","), "超出已有 GPU 分配")
-    result = subprocess.check_output(
-        ["nvidia-smi", "-i", card, "--query-gpu=name,uuid,driver_version",
-         "--format=csv,noheader,nounits"], timeout=20, text=True)
-    require(len(result.strip().splitlines()) == 1, "GPU 标识异常")
-    return digest(result.strip())
 
 
 def software():
@@ -56,20 +46,20 @@ def packages():
 def freeze(job, src, model, service):
     # 初次启动及每次重启按全部模型字节核验，进程间快速检查文件状态。
     refs = [*prepared_files(job), *(src / name for name in PINS["engine"])]
-    return dict(code=software(), inputs=[file_hash(p) for p in refs],
+    return dict(schema=2, code=software(), inputs=[file_hash(p) for p in refs],
                 weights=model_stats(model), packages=packages(), settings=digest(service),
                 index=Search(service).probe())
 
 
-def execute(phase, attempt, options, card, fd):
+def execute(phase, attempt, options, card, fd, stop):
     path = attempt / "worker.json"
     atomic(path, options)
     env = environment(card)
     env["GMST_REPRO_GENERATION_RECORD"] = str(attempt / "generation.json")
     with (attempt / "worker.log").open("xb") as log:
         command = [sys.executable, "-B", "-m", "gmst_margin.worker", phase, str(path)]
-        subprocess.run(command, env=env, cwd=REPO, check=True, pass_fds=(fd,),
-                       stdout=log, stderr=subprocess.STDOUT)
+        run_child(command, stop, env=env, cwd=REPO, pass_fds=(fd,),
+                  stdout=log, stderr=subprocess.STDOUT)
 
 
 def observation(folder, phase, cfg, rows):
@@ -83,7 +73,7 @@ def observation(folder, phase, cfg, rows):
         expected = {k: cfg[f"trigger_{k}_weight"] for k in TERMS}
         require(stats["risk_checks"] > 0 and stats["weights"] == expected,
                 "缺少已核权重的实际触发检查")
-        require(stats["searches"] == sum(r["retrieve_count"] for r in rows),
+        require(stats["search_seconds"] >= 0 and stats["searches"] == sum(r["retrieve_count"] for r in rows),
                 "BM25 实际调用与引擎计数不同")
         require(stats["model_calls"] >= len(rows), "生成调用不足")
     return stats
@@ -94,19 +84,20 @@ def fingerprints(attempt, phase):
     if phase == "score":
         names.extend(["details.txt", "result.tsv"])
     files = [attempt / "results" / "0" / name for name in names]
-    files.extend(attempt / name for name in ("request.json", "generation.json",
+    files.extend(attempt / name for name in ("request.json", "dispatch.json", "generation.json",
                                               "observation.json", "elapsed.json"))
     return {str(p.relative_to(attempt)): file_hash(p) for p in files}
 
 
 class Run:
-    def __init__(self, job, assets, model, service, groups, card, fd):
+    def __init__(self, job, assets, model, service, groups, cards, fd, stop):
         self.job = job
         self.src = assets / "src"
         self.model = model
         self.service = service
         self.groups = groups
-        self.card = card
+        self.cards = cards
+        self.stop = stop
         self.fd = fd
         self.protocol = freeze(job, self.src, model, service)
         self.identity = digest(self.protocol)
@@ -115,22 +106,37 @@ class Run:
     def preflight(self):
         path = self.job / "probes" / str(time.time_ns())
         path.mkdir(parents=True)
-        execute("probe", path, {"src": str(self.src)}, "", self.fd)
-        if self.card:
-            seal(self.job / "device.json", check_gpu(self.card))
+        execute("probe", path, {"src": str(self.src)}, "", self.fd, self.stop)
+        if self.cards:
+            self.plan, self.devices = allocation(self.job, self.cards)
+            self.lookahead = self.plan["lookahead"]
         atomic(self.job / "check.json", dict(protocol=self.identity, ok=True))
 
-    def guard(self):
+    def guard(self, device):
         require(freeze(self.job, self.src, self.model, self.service) == self.protocol,
                 "配置、数据、引擎、模型或检索探针发生变化")
-        require(check_gpu(self.card) == load(self.job / "device.json"), "GPU 环境变化")
+        require(check_gpu(device["index"]) == device, "GPU 环境变化")
 
-    def stage(self, *, label, arm, split, n, tau, previous=None):
+    def batch(self, tasks):
+        # 调度线程只做 I/O。每个推理或评分均在有独立环境的 Python 进程中执行。
+        labels = [t[0] for t in tasks]
+        require(len(labels) == len(set(labels)), "同一批任务目录冲突")
+        futures = {}
+        width = len(self.devices)
+        for start in range(0, len(tasks), width):
+            ensure_running(self.stop)
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                for task, device in zip(tasks[start:start + width], self.devices):
+                    futures[task[0]] = pool.submit(self.evaluate, *task, device=device)
+        ensure_running(self.stop)
+        return futures
+
+    def stage(self, *, device, label, arm, split, n, tau, previous=None):
         phase = "score" if previous else "infer"
         root = self.job / label / phase
         done = root / "sealed.json"
         spec = dict(label=label, arm=arm, split=split, n=n, tau=tau, phase=phase,
-                    protocol=self.identity, gpu=load(self.job / "device.json"))
+                    protocol=self.identity, allocation=digest(self.plan))
         if previous:
             spec["prediction_hash"] = file_hash(previous / "output.txt")
         existing = done.exists()
@@ -140,7 +146,7 @@ class Run:
             stamp = record["attempt"]
             require(stamp.isdecimal(), "尝试编号错误")
         else:
-            self.guard()
+            ensure_running(self.stop)
             stamp = str(time.time_ns())
         attempt = root / stamp
         output = attempt / "results"
@@ -150,23 +156,40 @@ class Run:
         actual = dict(cfg, config_path=str(request), output_dir=str(result))
         if previous:
             actual = load(previous / "config.json")
-        if not existing:
+        dispatch = attempt / "dispatch.json"
+        if existing:
+            bind = load(dispatch)
+            require(bind["gpu"]["id"] in self.plan["devices"] and bind["spec"] == spec,
+                    "已封存尝试的分配或配置不符")
+        else:
             attempt.mkdir(parents=True)
-            atomic(request, cfg)
-            if previous:
-                result.mkdir(parents=True)
-                for name in ("config.json", "output.txt"):
-                    shutil.copyfile(previous / name, result / name)
-            options = dict(config=str(request), result=str(result), src=str(self.src),
-                           service=self.service, observation=str(attempt / "observation.json"))
-            started = time.monotonic()
-            try:
-                execute(phase, attempt, options, self.card, self.fd)
+            gpu = dict(index=device["index"], name=device["name"], id=digest(device["uuid"]))
+            atomic(dispatch, dict(gpu=gpu, spec=spec, started_ns=time.time_ns()))
+        started = time.monotonic()
+        try:
+            if not existing:
+                self.guard(device)
+                atomic(request, cfg)
+                if previous:
+                    result.mkdir(parents=True)
+                    for name in ("config.json", "output.txt"):
+                        shutil.copyfile(previous / name, result / name)
+                options = dict(config=str(request), result=str(result), src=str(self.src),
+                               service=self.service, observation=str(attempt / "observation.json"), gpu=gpu)
+                started = time.monotonic()
+                execute(phase, attempt, options, device["uuid"], self.fd, self.stop)
                 atomic(attempt / "elapsed.json", time.monotonic() - started)
-                self.guard()
-            except BaseException as error:
-                atomic(attempt / "failure.json", dict(error=type(error).__name__, phase=phase))
-                raise
+                self.guard(device)
+            return self.validate(attempt, result, spec, cfg, actual, request, done, previous)
+        except BaseException as error:
+            if not existing:
+                atomic(attempt / "failure.json", dict(error=type(error).__name__, phase=phase,
+                       reason=str(error)[:350], exit_code=getattr(error, "returncode", None),
+                       seconds=time.monotonic() - started))
+            raise
+
+    def validate(self, attempt, result, spec, cfg, actual, request, done, previous):
+        split, n, phase = spec["split"], spec["n"], spec["phase"]
         require(load(request) == cfg and load(result / "config.json") == actual, "运行配置漂移")
         rows = self.groups[split][:n]
         predictions = outputs(result, rows)
@@ -179,11 +202,11 @@ class Run:
             counts = [row["retrieve_count"] for row in predictions]
             summary.update(calls=sum(counts), mean_calls=sum(counts) / n,
                            totals={k: sum(r[k] for r in predictions) for k in COUNTERS})
-        seal(done, dict(spec=spec, attempt=stamp, hashes=fingerprints(attempt, phase), summary=summary))
+        seal(done, dict(spec=spec, attempt=attempt.name, hashes=fingerprints(attempt, phase), summary=summary))
         return result, predictions, summary
 
-    def evaluate(self, label, arm, split, n, tau, score=False):
-        args = dict(label=label, arm=arm, split=split, n=n, tau=tau)
+    def evaluate(self, label, arm, split, n, tau, score=False, *, device):
+        args = dict(label=label, arm=arm, split=split, n=n, tau=tau, device=device)
         result, predictions, summary = self.stage(**args)
         if score:
             _, _, metrics = self.stage(previous=result, **args)
