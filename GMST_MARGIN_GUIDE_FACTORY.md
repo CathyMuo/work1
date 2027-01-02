@@ -4,6 +4,8 @@
 
 **第一次执行或遇到“请指定 ASSETS”时，先核第 1 节提交号，再按[离线准备与缺件处理](GMST_MARGIN_OFFLINE.md)操作。** 整包走 A，现场重建题单和切片走 B。两条路径都要核六个引擎原件。仓内已含[原样适配文件](factory_assets/gmst/legacy_generation.py)，其余五件走内部交接。C 给出[固定下载链接、字节数和 SHA-256](gmst-margin-sources.tsv)，D 说明如何取得索引快照指纹。只做标准库 `dry-run` 不用先安装 GPU 环境。配齐后回到第 3 节 `check` 和第 4 节四卡入口。
 
+**已有四份数据和 `src/legacy_generation.py`，但提示缺少 `data.py`** 时，直接用[五件补齐与验收](GMST_MARGIN_OFFLINE.md#五件补齐与验收)。沿用已有 `ASSETS`，不要重新抽题、覆盖目录或创建 `JOB`。依赖另按[离线轮子清单](gmst-margin-cp39-wheels.lock)核对。
+
 ## 1. 取得分支和运行环境
 
 在 Linux 上的独立目录拉取已核准提交。由任务调度方提供 `APPROVED_COMMIT`（完整提交号）和下文的资产路径。缺原件、权限或服务时先返回缺项。不要启动其他队列。代码不需要公网检索、Infini-gram 或模型仓库访问。若已有核准的仓库镜像，可以用 `APPROVED_REPO` 指定其地址。已有独立克隆时也可在仓库内执行 `git fetch origin gmst/qwen3-hotpot-margin-factory`，核 `git rev-parse FETCH_HEAD` 与 `APPROVED_COMMIT` 相等并确认工作树干净，再执行 `git merge --ff-only FETCH_HEAD`。使用本次发布席核准的完整提交号，不将本地 HEAD 自行填作批准值。

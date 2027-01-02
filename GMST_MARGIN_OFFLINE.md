@@ -20,6 +20,42 @@ test -z "$(git status --porcelain)"
 CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests -p 'test_gmst_margin*.py'
 ```
 
+## 五件补齐与验收
+
+已有四份数据和一份适配时只缺五个引擎文件。先完成上面的提交核对，在仓库根执行。`ASSETS` 指向已有的可写输入目录。其 `src/` 应是独立目录，除引擎外不放清单或压缩包。`dry-run` 的“缺少 data.py”只指出遇到的第一个缺件。无需重新安装适配、生成数据或调服务。
+
+1. 已获准挂载 `ENGINE_DROP` 时，令 `PRIVATE_SRC` 直接指向其内含 `data.py` 的目录，跳到第 3 步。已有完整原运行快照时也可直接指向该快照的 `src/`。新环境若只有整包，见 A。
+2. 若收到内部交接的 `GMST-Margin-Engine-5.zip`，用 `DROP_ZIP` 指向收到的文件、`DROP_SHA256` 填保管方独立提供的完整归档摘要，`PRIVATE_ROOT` 指向私有可写目录。所有路径均为仓库外绝对路径。先校验再解包，禁止从待验文件自己计算批准值。
+
+```bash
+set -euo pipefail
+umask 077
+: "${DROP_ZIP:?}" "${DROP_SHA256:?}" "${PRIVATE_ROOT:?}"
+test "$(sha256sum "$DROP_ZIP" | cut -d' ' -f1)" = "$DROP_SHA256"
+stage=$(mktemp -d "$PRIVATE_ROOT/engine.XXXXXXXX")
+python -B -m zipfile -e "$DROP_ZIP" "$stage"
+export PRIVATE_SRC="$stage/ENGINE_DROP"
+```
+
+3. 核对四个数据文件完整字节（包括上下文），再由原 `engine --src` 逐件验收。五个文件共 152,476 字节，完整散列见 [pins.json](gmst_margin/pins.json) 的 `engine`。无需把交接清单放入 `src/`。全程屏蔽 GPU，不需要推理环境。
+
+```bash
+set -euo pipefail
+: "${ASSETS:?}" "${PRIVATE_SRC:?}"
+export ASSETS
+python -B - "$ASSETS" <<'PY'
+import sys
+from pathlib import Path
+from scripts.gmst_offline import DATA, external
+from gmst_margin.protocol import verify_files
+verify_files(external(Path(sys.argv[1])), DATA)
+PY
+CUDA_VISIBLE_DEVICES="" python -B -m scripts.gmst_offline engine --assets "$ASSETS" --src "$PRIVATE_SRC"
+CUDA_VISIBLE_DEVICES="" python -B -m gmst_margin dry-run
+```
+
+若此前只有适配文件，预期新增 5 件。重复第 3 步预期新增 0 件，训练 200、开发 1,000。冲突时停止并核对来源，不删改原文件或指纹。省略 `--src` 只会补适配文件。已通过时直接去 C、D，跳过 A、B。拿不到获准的原件时，向保管方索取这五件，勿使用同名替代实现。
+
 ## A　已有完整原件包
 
 向保管方索取 `GMST-Hotpot-Margin-ASSETS.tar.gz` 和同级 `SHA256SUMS`。仅走内部文件交接。保管方另传归档和清单各自的 SHA-256，分别注入 `BUNDLE_SHA256` 与 `LIST_SHA256`。`INBOX` 为收件目录，`PRIVATE_ROOT` 为已有的独占私有目录。
@@ -117,6 +153,22 @@ CUDA_VISIBLE_DEVICES="" python -B -m gmst_margin dry-run
 - [依赖版本](gmst-margin-requirements.txt)列出运行器记录的 16 项和 BEIR 所需的 pytrec-eval。即使使用 shim，引擎仍会导入检索依赖。BEIR 1.0.1 在 PyPI 只有源码包，[固定 setup.py](https://github.com/beir-cellar/beir/blob/c3334fd5b336dba03c5e3e605a82fcfb1bdf667d/setup.py#L22-L30) 要求 Elasticsearch 7.9.1、sentence-transformers、FAISS、datasets、pytrec_eval。不要使用近似版本的现有共享环境。
 
 **厂内禁止从 pytrec-eval 0.5 源码触发安装、生成元数据或构建。** [固定构建脚本](https://github.com/cvangysel/pytrec_eval/blob/0d8571efc2dea5a792358410d5affbe0ad383602/setup.py#L17-L62) 在缺少 `trec_eval/trec_eval.h` 时会尝试联网，`--no-index` 无法阻止。厂内只接收已核 CPython 3.9 对应 wheel。若需外部制轮，制品方须先备齐 [NIST trec_eval v9.0.8](https://github.com/usnistgov/trec_eval/archive/v9.0.8.tar.gz)（提交 `d95ca64e14a47d763ae349fb65e6d8cde4141dbd`，未见官方归档 SHA-256）。核对树和获取记录后，将完整 C 源和头文件放入解开的 pytrec-eval 源根目录下的 `trec_eval/`，配齐 Python 开发头、C/C++ 工具链和构建后端，在断网的匹配平台制轮。无法核准则向内部制品方索取已验 wheel。
+
+### 复用现场轮子
+
+先在已有环境运行 `CUDA_VISIBLE_DEVICES="" python -B -m scripts.gmst_offline env` 查看缺件和版本差异。已安装的同名包不能充当可转交的 wheel。若已有获准的本地轮子池，将 `LOCAL_WHEELS` 设为该目录。用匹配的 CPython 3.9、Linux x86_64 环境，按[哈希清单](gmst-margin-cp39-wheels.lock)从池中筛出 14 项指定的 PyPI 发行轮子和 15 项 Torch 依赖。该清单对应[取件表](gmst-margin-sources.tsv)的文件与 SHA-256，其中 PyArrow 两个已核平台构建择一。不得把其它 Torch 构建混入。
+
+```bash
+set -euo pipefail
+: "${LOCAL_WHEELS:?}" "${WHEELHOUSE:?}"
+test -d "$LOCAL_WHEELS"
+test ! -e "$WHEELHOUSE"
+mkdir -m 700 "$WHEELHOUSE"
+python -m pip download --no-index --no-cache-dir --find-links "$LOCAL_WHEELS"   --only-binary=:all: --no-deps --require-hashes   -r gmst-margin-cp39-wheels.lock -d "$WHEELHOUSE"
+python -B -m scripts.gmst_offline verify "$WHEELHOUSE"/*.whl
+```
+
+此步仅从本地文件池筛选。缺件时交制品方按固定文件名和散列从获准来源备齐，摘要不符或仅有同名包时不得替换。仍需单独补英文模型、BEIR、pytrec-eval 三件 wheel，以及其它传递依赖。禁止在厂内对 pytrec-eval 源码运行 pip。完整安装须通过后续离线安装和 `pip check`，缺件筛选不能代替验收。
 
 由获准的制品方在匹配的 Python ABI、系统和架构下准备 `WHEELHOUSE`，内含本次指定版本、CUDA 运行库和全部传递依赖的轮子。源码包另存。下段展示已取得三件时的校验及 BEIR 离线制轮。`BUILD_PYTHON` 指向已有构建后端、setuptools 和 wheel 的专用解释器。其余表内文件也逐件传给 `verify`。构建产物按实际字节重新生成清单，不能套用源码包散列。厂内只装轮子。
 
